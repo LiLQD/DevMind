@@ -18,8 +18,9 @@ test.beforeEach(async ({ page }) => {
   );
   page.on("response", (response) => {
     if (
-      response.url().endsWith("/api/auth/register") &&
-      response.status() === 201
+      (response.url().endsWith("/api/auth/register") &&
+        response.status() === 201) ||
+      (response.url().endsWith("/api/auth/login") && response.status() === 200)
     )
       signedIn = true;
   });
@@ -29,6 +30,73 @@ async function fillCredentials(page: Page) {
   await page.getByLabel("Email").fill("developer@example.com");
   await page.getByLabel("Password").fill("test-password");
 }
+
+test("demo sign-in opens the workspace through the standard cookie session", async ({
+  page,
+}) => {
+  await page.route("**/api/**", (route) => {
+    if (route.request().url().includes("/api/auth/")) return route.fallback();
+    return route.fulfill({ json: [] });
+  });
+  await page.route("**/api/auth/login", (route) => {
+    expect(route.request().postDataJSON()).toEqual({
+      email: "test@test.com",
+      password: "D5IZUSx7JeZuqIH8KYos18Qe5wNd9dnD",
+    });
+    return route.fulfill({
+      json: { user: { id: "developer", name: "Test Developer" } },
+    });
+  });
+  await page.goto("/");
+  await page.getByRole("button", { name: "Try demo account" }).click();
+  await expect(
+    page.getByRole("main", { name: "Notes workspace" }),
+  ).toBeVisible();
+  expect(await page.evaluate(() => localStorage.getItem("token"))).toBeNull();
+});
+
+test("demo sign-in uses the shared credentials and prevents duplicate submissions", async ({
+  page,
+}) => {
+  let attempts = 0;
+  const response = Promise.withResolvers<void>();
+  await page.route("**/api/auth/login", async (route) => {
+    attempts += 1;
+    expect(route.request().postDataJSON()).toEqual({
+      email: "test@test.com",
+      password: "D5IZUSx7JeZuqIH8KYos18Qe5wNd9dnD",
+    });
+    await response.promise;
+    await route.fulfill({
+      status: 401,
+      json: { message: "Email hoặc mật khẩu không đúng" },
+    });
+  });
+
+  await page.goto("/");
+  const demo = page.getByRole("region", { name: "Try the demo" });
+  await expect(demo).toContainText("test@test.com");
+  await expect(demo).toContainText("D5IZUSx7JeZuqIH8KYos18Qe5wNd9dnD");
+  const button = demo.getByRole("button", { name: "Try demo account" });
+  // Blank required fields must not prevent the one-click demo submission.
+  try {
+    await button.click();
+    await expect(button).toBeDisabled();
+    await expect(
+      page.getByRole("button", { name: "Signing in…" }),
+    ).toBeDisabled();
+    expect(attempts).toBe(1);
+  } finally {
+    response.resolve();
+  }
+  await expect(page.getByRole("alert")).toHaveText(
+    "Email or password is incorrect.",
+  );
+  await expect(button).toBeEnabled();
+  expect(attempts).toBe(1);
+  await page.getByRole("button", { name: "Create an account" }).click();
+  await expect(demo).toHaveCount(0);
+});
 
 test("registration prevents duplicate submissions and succeeds on retry after a visible error", async ({
   page,

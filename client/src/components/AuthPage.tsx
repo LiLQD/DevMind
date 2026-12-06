@@ -1,4 +1,5 @@
 import type { FormEventHandler } from "react";
+import { demoAccount } from "../features/auth/demo-account";
 import {
   oauthProviders,
   oauthProviderNames,
@@ -150,6 +151,37 @@ export default function AuthPage({
           >
             {isLogin ? "Create an account" : "Back to sign in"}
           </button>
+          {isLogin && (
+            <section className="auth-demo" aria-labelledby="demo-heading">
+              <h3 id="demo-heading">Try the demo</h3>
+              <p className="auth-note">
+                Explore DevMind with a shared demo account. Changes are visible
+                to everyone, so use sample content only.
+              </p>
+              <dl>
+                <div>
+                  <dt>Email</dt>
+                  <dd>{demoAccount.email}</dd>
+                </div>
+                <div>
+                  <dt>Password</dt>
+                  <dd>
+                    <code>{demoAccount.password}</code>
+                  </dd>
+                </div>
+              </dl>
+              <button
+                type="submit"
+                name="intent"
+                value="demo"
+                formNoValidate
+                className="secondary-btn"
+                disabled={isPending}
+              >
+                Try demo account
+              </button>
+            </section>
+          )}
         </form>
         {oauthProviders
           .filter((provider) => !finishStep && oauthEnabled[provider])

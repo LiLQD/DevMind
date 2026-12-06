@@ -13,6 +13,7 @@ import "./App.css";
 
 // Components
 import AuthPage from "./components/AuthPage";
+import { demoAccount } from "./features/auth/demo-account";
 import WorkspaceShell, {
   FocusControl,
   mobileWorkspace,
@@ -464,6 +465,12 @@ function App() {
   const handleAuth = async (e: FormEvent<HTMLFormElement>) => {
     e.preventDefault();
     if (authPendingRef.current) return;
+    const submitter = (e.nativeEvent as SubmitEvent).submitter;
+    const demoLogin =
+      isLogin &&
+      submitter instanceof HTMLButtonElement &&
+      submitter.name === "intent" &&
+      submitter.value === "demo";
     if (!isLogin && registrationStep !== "email" && !name.trim()) {
       setAuthError("Enter your name.");
       return;
@@ -482,7 +489,9 @@ function App() {
       }
       const endpoint = isLogin ? "/auth/login" : "/auth/register";
       const payload = isLogin
-        ? { email, password }
+        ? demoLogin
+          ? demoAccount
+          : { email, password }
         : registrationStep === "finish"
           ? { name, password, verificationToken: registrationToken }
           : { email, password, name };
