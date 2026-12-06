@@ -85,7 +85,7 @@ test("demo sign-in uses the shared credentials and prevents duplicate submission
     await expect(
       page.getByRole("button", { name: "Signing in…" }),
     ).toBeDisabled();
-    expect(attempts).toBe(1);
+    await expect.poll(() => attempts).toBe(1);
   } finally {
     response.resolve();
   }
