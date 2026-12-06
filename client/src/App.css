@@ -225,6 +225,42 @@ kbd {
   display: grid;
 }
 
+.auth-demo {
+  display: grid;
+  gap: 12px;
+  border-top: 1px solid var(--border);
+  padding-top: 20px;
+}
+
+.auth-demo h3 {
+  font-size: 15px;
+}
+
+.auth-demo .auth-note {
+  margin-top: 0;
+}
+
+.auth-demo dl {
+  display: grid;
+  gap: 8px;
+  margin: 0;
+  font-size: 12px;
+}
+
+.auth-demo dt {
+  color: var(--text-muted);
+  margin-bottom: 3px;
+}
+
+.auth-demo dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.auth-demo button {
+  width: 100%;
+}
+
 .auth-error:not(:empty) {
   margin-bottom: 12px;
   padding: 10px 12px;
