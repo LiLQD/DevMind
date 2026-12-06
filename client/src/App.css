@@ -228,8 +228,9 @@ kbd {
 .auth-demo {
   display: grid;
   gap: 12px;
-  border-top: 1px solid var(--border);
-  padding-top: 20px;
+  margin-top: 28px;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 20px;
 }
 
 .auth-demo h3 {
