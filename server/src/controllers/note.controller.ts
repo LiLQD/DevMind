@@ -206,6 +206,9 @@ export const getNotes: RequestHandler<
 // Get single note with related suggestions
 export const getNote: RequestHandler<NoteParams> = async (req, res) => {
   try {
+    if (!isObjectIdOrHexString(req.params.id)) {
+      return res.status(400).json({ message: "Invalid note ID." });
+    }
     const userId = req.user!.id;
     const note = await Note.findById(req.params.id).select(
       noteResponseProjection,
@@ -286,6 +289,9 @@ export const updateNote: RequestHandler<NoteParams, unknown, NoteBody> = async (
   res,
 ) => {
   try {
+    if (!isObjectIdOrHexString(req.params.id)) {
+      return res.status(400).json({ message: "Invalid note ID." });
+    }
     const { title, content, tags } = req.body;
     const userId = req.user!.id;
     const note = await Note.findById(req.params.id).select("userId");
@@ -359,6 +365,9 @@ export const updateNote: RequestHandler<NoteParams, unknown, NoteBody> = async (
 // Delete note
 export const deleteNote: RequestHandler<NoteParams> = async (req, res) => {
   try {
+    if (!isObjectIdOrHexString(req.params.id)) {
+      return res.status(400).json({ message: "Invalid note ID." });
+    }
     const note = await Note.findById(req.params.id);
 
     if (!note) {

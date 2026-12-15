@@ -1,13 +1,10 @@
 import type { RequestHandler } from "express";
-import { mongo } from "mongoose";
+import { isObjectIdOrHexString, mongo } from "mongoose";
 import Tag from "../models/Tag.ts";
 
 export const createTag: RequestHandler = async (req, res) => {
   try {
-    const { name }: { name?: unknown } = req.body;
-    if (name && typeof name !== "string") {
-      throw new TypeError("Tag name must be a string.");
-    }
+    const { name }: { name?: unknown } = req.body ?? {};
     const trimmedName = typeof name === "string" ? name.trim() : "";
     if (!trimmedName) {
       return res.status(400).json({ message: "Tag name is required." });
@@ -48,6 +45,9 @@ export const getTags: RequestHandler = async (req, res) => {
 
 export const deleteTag: RequestHandler<{ id: string }> = async (req, res) => {
   try {
+    if (!isObjectIdOrHexString(req.params.id)) {
+      return res.status(400).json({ message: "Invalid tag ID." });
+    }
     const tag = await Tag.findOneAndDelete({
       _id: req.params.id,
       userId: req.user!.id,
