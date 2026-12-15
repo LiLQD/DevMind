@@ -143,7 +143,7 @@ mock.module(moduleUrl("src/models/AuthSession.ts"), {
 class Note {
   constructor(data) {
     Object.assign(this, { contentRevision: 1 }, data, {
-      _id: String(nextId++),
+      _id: (nextId++).toString(16).padStart(24, "0"),
       createdAt: new Date(),
       updatedAt: new Date(),
     });
@@ -282,7 +282,9 @@ class RedisStore {
 
 class Tag {
   constructor(data) {
-    Object.assign(this, data, { _id: String(nextId++) });
+    Object.assign(this, data, {
+      _id: (nextId++).toString(16).padStart(24, "0"),
+    });
   }
 
   async save() {
@@ -439,6 +441,99 @@ async function register(email) {
   );
   return sessionHeaders(client, response);
 }
+
+test("rejects malformed note IDs before database access and keeps auth checks first", async (t) => {
+  const auth = await register("note-validation@example.com");
+  const lookup = t.mock.method(Note, "findById", () => {
+    throw new Error("Malformed IDs must not reach the database");
+  });
+  for (const id of ["not-an-object-id", "123456789012", "z".repeat(24)]) {
+    for (const method of ["get", "put", "delete"]) {
+      const path = `/api/notes/${id}`;
+      await request(app)[method](path).set("Origin", testOrigin).expect(401);
+      const operation = request(app)[method](path);
+      await operation
+        .set(auth)
+        .send(method === "put" ? { title: "No write" } : undefined)
+        .expect(400, { message: "Invalid note ID." });
+    }
+  }
+  assert.equal(lookup.mock.callCount(), 0);
+});
+
+test("rejects invalid tag and collection names without writes", async () => {
+  const auth = await register("name-validation@example.com");
+  for (const name of [123, false, 0, {}, [], null, "", "   "]) {
+    for (const [path, kind] of [
+      ["/api/tags", "Tag"],
+      ["/api/collections", "Collection"],
+    ]) {
+      await request(app)
+        .post(path)
+        .set(auth)
+        .send({ name })
+        .expect(400, {
+          message: `${kind} name is required.`,
+        });
+    }
+  }
+  assert.equal(tags.length, 0);
+  assert.equal(collections.length, 0);
+});
+
+test("rejects malformed metadata IDs and invalid descriptions before querying", async (t) => {
+  const auth = await register("metadata-validation@example.com");
+  const lookup = t.mock.method(Collection, "findOne", () => {
+    throw new Error("Invalid input must not reach the database");
+  });
+  const remove = t.mock.method(Tag, "findOneAndDelete", () => {
+    throw new Error("Invalid IDs must not reach the database");
+  });
+  await request(app)
+    .post("/api/collections")
+    .set(auth)
+    .send({ name: "Work", description: { invalid: true } })
+    .expect(400);
+  for (const method of ["put", "delete"]) {
+    const operation = request(app)[method]("/api/collections/not-an-id");
+    await operation.set(auth).expect(400);
+  }
+  await request(app).delete("/api/tags/not-an-id").set(auth).expect(400);
+  for (const fields of [
+    { name: 123 },
+    { name: "   " },
+    { name: null },
+    { description: 123 },
+    { description: null },
+  ]) {
+    await request(app)
+      .put("/api/collections/000000000000000000000099")
+      .set(auth)
+      .send(fields)
+      .expect(400);
+  }
+  assert.equal(lookup.mock.callCount(), 0);
+  assert.equal(remove.mock.callCount(), 0);
+});
+
+test("keeps valid missing IDs as 404 and database failures as 500", async (t) => {
+  const auth = await register("valid-id@example.com");
+  const path = "/api/notes/000000000000000000000099";
+  for (const method of ["get", "put", "delete"]) {
+    const operation = request(app)[method](path);
+    await operation
+      .set(auth)
+      .send(method === "put" ? {} : undefined)
+      .expect(404);
+  }
+  t.mock.method(Note, "findById", () => {
+    throw new Error("Database unavailable");
+  });
+  await request(app)
+    .get(path)
+    .set(auth)
+    .expect(500, { message: "Lỗi lấy ghi chú" });
+});
 
 test("subscription access is scoped to the account and requires an active Pro period", async () => {
   await request(app).get("/api/subscription").expect(401);

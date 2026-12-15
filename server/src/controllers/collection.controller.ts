@@ -1,17 +1,20 @@
 import type { RequestHandler } from "express";
+import { isObjectIdOrHexString } from "mongoose";
 import Collection from "../models/Collection.ts";
 
 type CollectionBody = { name?: unknown; description?: unknown };
 
 export const createCollection: RequestHandler = async (req, res) => {
   try {
-    const { name, description }: CollectionBody = req.body;
-    if (name && typeof name !== "string") {
-      throw new TypeError("Collection name must be a string.");
-    }
+    const { name, description }: CollectionBody = req.body ?? {};
     const trimmedName = typeof name === "string" ? name.trim() : "";
     if (!trimmedName) {
       return res.status(400).json({ message: "Collection name is required." });
+    }
+    if (description != null && typeof description !== "string") {
+      return res
+        .status(400)
+        .json({ message: "Collection description must be a string." });
     }
 
     const existing = await Collection.findOne({
@@ -22,9 +25,6 @@ export const createCollection: RequestHandler = async (req, res) => {
       return res.status(409).json({ message: "Collection already exists." });
     }
 
-    if (description != null && typeof description !== "string") {
-      throw new TypeError("Collection description must be a string.");
-    }
     const collection = new Collection({
       name: trimmedName,
       description: description?.trim() || "",
@@ -56,7 +56,18 @@ export const updateCollection: RequestHandler<{ id: string }> = async (
   res,
 ) => {
   try {
-    const { name, description }: CollectionBody = req.body;
+    if (!isObjectIdOrHexString(req.params.id)) {
+      return res.status(400).json({ message: "Invalid collection ID." });
+    }
+    const { name, description }: CollectionBody = req.body ?? {};
+    if (name !== undefined && (typeof name !== "string" || !name.trim())) {
+      return res.status(400).json({ message: "Collection name is required." });
+    }
+    if (description !== undefined && typeof description !== "string") {
+      return res
+        .status(400)
+        .json({ message: "Collection description must be a string." });
+    }
     const collection = await Collection.findOne({
       _id: req.params.id,
       userId: req.user!.id,
@@ -65,16 +76,10 @@ export const updateCollection: RequestHandler<{ id: string }> = async (
       return res.status(404).json({ message: "Collection not found." });
     }
 
-    if (name) {
-      if (typeof name !== "string") {
-        throw new TypeError("Collection name must be a string.");
-      }
+    if (typeof name === "string") {
       collection.name = name.trim();
     }
-    if (description !== undefined) {
-      if (typeof description !== "string") {
-        throw new TypeError("Collection description must be a string.");
-      }
+    if (typeof description === "string") {
       collection.description = description.trim();
     }
 
@@ -91,6 +96,9 @@ export const deleteCollection: RequestHandler<{ id: string }> = async (
   res,
 ) => {
   try {
+    if (!isObjectIdOrHexString(req.params.id)) {
+      return res.status(400).json({ message: "Invalid collection ID." });
+    }
     const collection = await Collection.findOneAndDelete({
       _id: req.params.id,
       userId: req.user!.id,
