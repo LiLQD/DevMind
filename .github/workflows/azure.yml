@@ -43,9 +43,6 @@ jobs:
       - name: Verify images within production memory limits
         run: |
           set -euo pipefail
-          docker network create --subnet 172.30.20.0/28 --ip-range 172.30.20.8/29 devmind-check
-          docker run -d --name mongo --network devmind-check mongo:8
-          docker run -d --name redis --network devmind-check redis:7
           umask 077
           {
             echo NODE_ENV=production
@@ -58,25 +55,32 @@ jobs:
             printf 'COOKIE_AUTH_JWT_SECRET=%s\n' "$(openssl rand -hex 32)"
             printf 'COOKIE_AUTH_CSRF_SECRET=%s\n' "$(openssl rand -hex 32)"
           } > "$RUNNER_TEMP/image-check.env"
-          docker run -d --name api --network devmind-check --ip 172.30.20.3 --memory 192m --memory-swap 192m \
-            --cpus 0.5 --env-file "$RUNNER_TEMP/image-check.env" --read-only --tmpfs /tmp:size=16m devmind-api:checked
-          docker run -d --name nginx --network devmind-check --ip 172.30.20.2 --memory 24m --memory-swap 24m \
-            --read-only --tmpfs /tmp:size=8m -p 127.0.0.1:18081:8080 devmind-web:checked
-          ready=false
-          for attempt in {1..40}; do
-            if curl -fsS http://127.0.0.1:18081/api/ready >/dev/null; then ready=true; break; fi
-            sleep 3
-          done
-          if [[ "$ready" != true ]]; then
-            docker logs api --tail 30
-            docker logs nginx --tail 30
+          cat > "$RUNNER_TEMP/release.env" <<VARS
+          API_IMAGE=devmind-api:checked
+          WEB_IMAGE=devmind-web:checked
+          API_ENV_FILE=$RUNNER_TEMP/image-check.env
+          LISTEN_IP=127.0.0.1
+          VARS
+          compose() {
+            docker compose --project-name devmind-check --project-directory "$GITHUB_WORKSPACE" \
+              -f deploy/azure/compose.yaml --env-file "$RUNNER_TEMP/release.env" "$@"
+          }
+          compose create
+          docker run -d --name mongo --network devmind-check_app --ip 172.30.20.4 mongo:8
+          docker run -d --name redis --network devmind-check_app --ip 172.30.20.5 redis:7
+          if ! compose up -d --wait --wait-timeout 120; then
+            compose logs --tail 30 api nginx
             exit 1
           fi
+          for attempt in {1..30}; do
+            if curl -fsS http://127.0.0.1:18081/api/ready >/dev/null; then break; fi
+            sleep 3
+          done
           node server/scripts/deployment-smoke.mjs http://127.0.0.1:18081
           curl -fsS http://127.0.0.1:18081/ | grep -q '<div id="root"></div>'
           test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Origin: https://invalid.example' http://127.0.0.1:18081/api/auth/login)" = 403
-          test "$(docker inspect api --format '{{.State.OOMKilled}}')" = false
-          docker stats --no-stream --format '{{.Name}} {{.MemUsage}}' api nginx
+          test "$(docker inspect devmind-check-api-1 --format '{{.State.OOMKilled}}')" = false
+          docker stats --no-stream --format '{{.Name}} {{.MemUsage}}' devmind-check-api-1 devmind-check-nginx-1
       - name: Publish inspected immutable images
         id: publish
         env:
