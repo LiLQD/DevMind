@@ -43,7 +43,7 @@ jobs:
       - name: Verify images within production memory limits
         run: |
           set -euo pipefail
-          docker network create --subnet 172.30.20.0/28 devmind-check
+          docker network create --subnet 172.30.20.0/28 --ip-range 172.30.20.8/29 devmind-check
           docker run -d --name mongo --network devmind-check mongo:8
           docker run -d --name redis --network devmind-check redis:7
           umask 077
