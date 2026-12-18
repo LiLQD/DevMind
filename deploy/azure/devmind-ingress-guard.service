@@ -1,0 +1,12 @@
+[Unit]
+Description=Restrict DevMind private ingress to the existing tunnel connector
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+ExecStart=/srv/devmind/bin/ingress-guard
+RemainAfterExit=yes
+
+[Install]
+WantedBy=multi-user.target

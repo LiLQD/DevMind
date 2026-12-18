@@ -1,0 +1,80 @@
+name: devmind
+
+x-runtime: &runtime
+  restart: unless-stopped
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  oom_score_adj: 800
+  cpu_shares: 128
+  pids_limit: 64
+  logging:
+    driver: json-file
+    options:
+      max-size: 5m
+      max-file: "2"
+
+services:
+  api:
+    <<: *runtime
+    image: ${API_IMAGE:?Approved API digest required}
+    env_file: /etc/devmind/api.env
+    environment:
+      NODE_ENV: production
+      PORT: "8080"
+      TRUST_PROXY: "1"
+      NODE_OPTIONS: --max-old-space-size=96
+    tmpfs: [/tmp:size=16m, mode=1777]
+    mem_limit: 192m
+    memswap_limit: 192m
+    cpus: 0.5
+    stop_grace_period: 15s
+    networks:
+      app:
+        ipv4_address: 172.30.20.3
+    healthcheck:
+      test:
+        [
+          CMD,
+          node,
+          -e,
+          'fetch("http://127.0.0.1:8080/api/health",{signal:AbortSignal.timeout(3000)}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))',
+        ]
+      interval: 30s
+      timeout: 5s
+      start_period: 30s
+      retries: 3
+  nginx:
+    <<: *runtime
+    image: ${WEB_IMAGE:?Approved web digest required}
+    tmpfs: [/tmp:size=8m, mode=1777]
+    mem_limit: 24m
+    memswap_limit: 24m
+    cpus: 0.1
+    ports: ["10.40.1.4:18081:8080"]
+    networks:
+      app:
+        ipv4_address: 172.30.20.2
+    healthcheck:
+      test:
+        [
+          CMD,
+          wget,
+          -q,
+          -T,
+          "3",
+          -O,
+          /dev/null,
+          "http://127.0.0.1:8080/nginx-health",
+        ]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+
+networks:
+  app:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.30.20.0/28
