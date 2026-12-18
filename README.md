@@ -1,433 +1,218 @@
 # DevMind
 
-**AI-powered personal knowledge management for developers.**
+DevMind is a personal knowledge workspace for developers. Write Markdown notes,
+organize technical references and retrieve them through either literal search
+or semantic search powered by Google Gemini embeddings.
 
-DevMind is a full-stack note-taking application that uses semantic
-search to help you find technical notes by **meaning**, not just by
-keywords. It combines vector embeddings powered by Google Gemini with
-hybrid scoring to deliver relevant results even when you don't remember
-the exact words you used.
+**Live application:** [devmind.quangdung.dev](https://devmind.quangdung.dev)
 
-**Live application:** [devmind.quangdung.dev](https://devmind.quangdung.dev).
+## Features
 
-## 🚀 Features
+- **Markdown workspace:** create and edit notes, preview formatted content,
+  import individual Markdown files and export notes.
+- **Search and discovery:** switch between exact and semantic search, and find
+  related notes based on their embeddings.
+- **Organization:** group notes into collections, add tags, save favorites and
+  optionally request tag/collection suggestions from Gemini.
+- **Account security:** password sign-in, optional email verification, Google
+  and GitHub OAuth, with explicit linking for existing accounts.
+- **Usage controls:** Redis-backed rate limits and account-based semantic-search
+  quotas. Bulk Markdown import is available to Pro accounts; optional checkout
+  simulation is for demos and does not process payments.
 
-- **Semantic search** -- Find notes by describing what you're looking
-  for, even with different phrasing.
-- **Hybrid scoring** -- Semantic similarity is the primary ranking
-  signal; keyword overlap breaks ties.
-- **Collections & tags** -- Organise your knowledge flexibly.
-- **Related notes** -- Automatically discover semantically similar
-  notes.
-- **Embedding status tracking** -- Notes are saved even if AI
-  generation fails, providing graceful degradation.
-- **Rate limiting** -- Redis-backed rate limiting helps protect the AI
-  API from excessive usage.
-- **Dark / light theme** -- Choose your preferred workspace look.
-- **Keyboard shortcuts** -- `⌘K` to search, `⌘N` for a new note, and
-  more.
+## Tech stack
 
-## 🧰 Tech Stack
+| Area           | Technologies                                                                       |
+| -------------- | ---------------------------------------------------------------------------------- |
+| Frontend       | React 19, TypeScript, Vite, React Markdown                                         |
+| API            | Node.js 24, Express 5, TypeScript                                                  |
+| Data           | MongoDB Atlas, Mongoose; Upstash Redis for rate limits and temporary auth state    |
+| AI             | Google Gemini, `gemini-embedding-001` with 768-dimensional embeddings              |
+| Authentication | HttpOnly cookies, JWT access tokens, refresh sessions, bcrypt, Google/GitHub OAuth |
+| Email          | Mailjet HTTPS API                                                                  |
+| Testing        | Node.js test runner, Supertest, Playwright                                         |
+| Tooling        | pnpm, oxlint, oxfmt, GitHub Actions                                                |
+| Deployment     | Azure VM, Docker Compose, Nginx, Cloudflare Tunnel, private GHCR images            |
 
-Area Technology
+## Architecture
 
----
-
-Frontend React 19 + TypeScript + Vite
-Backend Node.js 24 + Express 5 + TypeScript
-Database MongoDB (Atlas)
-Vector embeddings Google Gemini (`gemini-embedding-001`)
-Rate limiting Redis + `express-rate-limit`
-Authentication HttpOnly session cookies, CSRF protection, bcrypt, Google and GitHub OAuth
-Deployment Azure VM + Docker Compose + Nginx + Cloudflare Tunnel
-
-## 🏗️ Architecture Overview
-
-```text
-┌─────────────┐      ┌────────────────┐      ┌─────────────┐
-│   Client    │ ──▶ │    Backend     │ ──▶ │   MongoDB   │
-│   (React)   │      │ (Node/Express) │      │ (Notes/Users)│
-└─────────────┘      └────────────────┘      └─────────────┘
-                           │
-                           ▼
-                    ┌─────────────┐
-                    │   Gemini    │
-                    │  Embedding  │
-                    └─────────────┘
+```mermaid
+flowchart LR
+    Browser[Browser] -->|HTTPS| Edge[Cloudflare edge]
+    Edge -->|Encrypted tunnel| Tunnel
+    subgraph VM[Azure VM]
+        Tunnel[cloudflared · shared connector]
+        subgraph App[DevMind Compose project]
+            Nginx[Nginx · React assets] -->|/api| API[Express API]
+        end
+        Tunnel -->|Private listener and ingress guard| Nginx
+    end
+    API --> DB[(MongoDB Atlas)]
+    API --> Redis[(Upstash Redis)]
+    API --> Gemini[Gemini API]
+    API --> Mail[Mailjet]
+    API --> OAuth[Google and GitHub OAuth]
 ```
 
-The backend is organised into four layers:
+The React client calls relative `/api` URLs. Nginx routes them to Express in
+production; Vite proxies them to the local API during development. Routes use
+authentication middleware, controllers, focused services and Mongoose models.
 
-1.  **Controller** -- Handles HTTP requests and responses.
-2.  **Service** -- Contains business logic and orchestration.
-3.  **Repository** -- Provides data abstraction over MongoDB.
-4.  **Strategy** -- Abstracts the AI provider, making it easier to swap
-    Gemini for OpenAI or another provider.
+### Search and persistence decisions
 
-## 📁 Project Structure
+- **Two retrieval paths:** exact search performs literal, case-insensitive title
+  and content matching. Semantic search generates a query embedding and computes
+  cosine similarity over the signed-in account's eligible note embeddings in
+  Node.js; it does not use a database vector index.
+- **Hybrid ranking:** semantic results use cosine similarity plus a small keyword
+  bonus (`0.05 × keyword ratio`), then apply a minimum score and a window relative
+  to the best match. The API returns up to five results.
+- **Content before AI:** note content commits before embedding generation. Vector
+  writes check the content revision so an older AI result cannot overwrite a
+  newer edit. AI failure leaves the saved note available for reading and exact
+  search.
+- **Bounded browsing:** the workspace requests 50-note cursor pages; exact-search
+  pages return bounded excerpts and fetch full content on selection. Older API
+  clients can still request unpaginated responses.
+- **Account boundaries:** notes and metadata are scoped to their owner. Session
+  cookies use CSRF protection, refresh rotation and revocation; an OAuth email
+  collision requires signing in first and explicitly connecting the provider.
 
-```text
-.
-├── client/                 # React + Vite frontend
-├── server/                 # Node.js + Express backend
-├── README.md
-└── ...
-```
-
-## 📦 Local Development
+## Local setup
 
 ### Prerequisites
 
-- Node.js 24+ for local development and tests (compiled backend supports Node.js 20+)
-- pnpm (use the version pinned in the root `package.json`)
-- MongoDB (local or MongoDB Atlas)
-- Redis (used for rate limiting)
-- A Google Gemini API key
+- Node.js 24 and the pnpm version pinned in [`package.json`](package.json).
+- MongoDB and Redis, either local instances or development service endpoints.
+- A Google Gemini API key.
 
-### Backend
+### Run the application
 
-```bash
-cd server
-pnpm install
-```
-
-Set the required environment variables in `server/.env`, then start the development
-server:
-
-```bash
-pnpm run dev
-```
-
-The backend starts on `http://localhost:8080`.
-
-### Frontend
-
-In another terminal:
-
-```bash
-cd client
-pnpm install
-```
-
-Run the Vite dev server:
-
-```bash
-pnpm run dev
-```
-
-The frontend starts on `http://localhost:5173` and proxies `/api` to the
-local backend. Set `DEVMIND_DEV_API_ORIGIN` if the backend listens on another
-origin. Include the exact Vite origin in the backend’s `COOKIE_AUTH_ORIGINS`.
-
-### AI-assisted note organization
-
-In the note editor, choose **Suggest tags & collection** for a typed draft or
-a single imported Markdown file. DevMind sends the draft title, up to 2,400
-characters of content, and up to 40 tag names and 40 collection names from
-your account to Gemini. You can accept or dismiss individual suggestions or apply them together.
-Accepted suggestions are saved through the normal note form.
-
-The backend defaults to Gemini 3.1 Flash-Lite. Set
-`GEMINI_SUGGESTION_MODEL` to another Gemini text model that supports
-structured JSON for your key. Set `GEMINI_SUGGESTION_TIMEOUT_MS` to change
-the default 10,000 ms generation deadline. Each account can request
-suggestions up to 10 times per hour. Generation attempts have a separate
-internal usage counter and do not use semantic-search quota.
-
-### Existing database tag index migration
-
-After deploying the backend revision with account-scoped tag uniqueness, run
-the maintenance command once for each existing database that has the legacy
-global tag index. Provide `TAG_INDEX_MIGRATION_MONGODB_URI` explicitly through
-the operator environment. The URI must select the intended database.
+Install dependencies from the repository root:
 
 ```sh
-node server/scripts/migrate-account-scoped-tag-index.mjs
+pnpm install --frozen-lockfile
+pnpm --dir server install --frozen-lockfile
+pnpm --dir client install --frozen-lockfile
 ```
 
-The command verifies the compound unique index on `tags` and drops the legacy
-`name_1` index only if its definition matches. Reruns are safe. Tag records,
-note references, and unrelated indexes are preserved. Once different accounts
-share tag names, a backend rollback must retain the account-scoped schema.
-
-### Mock checkout
-
-For local billing simulation, set `NODE_ENV=development` and
-`ENABLE_MOCK_BILLING=true` in the backend environment. Set
-`VITE_ENABLE_MOCK_BILLING=true` in `client/.env.local` and restart both dev
-servers. Sign in, open **Plan & usage**, and choose **Upgrade to Pro**.
-
-For a hosted demo, set `NODE_ENV=production` and
-`ENABLE_PRODUCTION_MOCK_BILLING=true` on the backend. Set
-`VITE_ENABLE_MOCK_BILLING=true` in the frontend's production build environment
-and redeploy both services. Every signed-in user can simulate a Pro upgrade
-and use the Pro semantic-search quota while the backend flag is enabled.
-Removing the backend flag disables the mock API and mock Pro access.
-
-## 🔐 Environment Variables
-
-### Backend
-
----
-
-Variable Description
-
----
-
-`MONGODB_URI` MongoDB connection string
-
-`COOKIE_AUTH_ORIGINS` Comma-separated browser origins. Use exact HTTPS origins in production and HTTP loopback origins for local development.
-
-`COOKIE_AUTH_JWT_SECRET` Secret used to sign access cookies, at least 32 characters.
-
-`COOKIE_AUTH_CSRF_SECRET` Separate CSRF signing secret, at least 32 characters.
-
-`AUTH_ACCESS_TTL_SECONDS` Access lifetime, defaults to 900.
-
-`AUTH_REFRESH_TTL_SECONDS` Absolute refresh lifetime, defaults to 2592000.
-
-`GEMINI_API_KEY` Google Gemini API key
-
-`REDIS_URL` Redis URL used for rate limiting
------------------------------------------------------------------------
-
-### Frontend
-
-Variable Description
-
----
-
-`VERCEL_API_ORIGIN` Backend HTTPS origin for Vercel fallback/preview deployments. The Azure frontend uses Nginx for same-origin `/api` routing and does not need this variable.
-
-> Never commit real API keys, database credentials, JWT secrets, or
-> other sensitive environment variables to the repository.
-
-## 🚢 Deployment
-
-### Current production --- Azure
-
-DevMind is live at **https://devmind.quangdung.dev** on the existing Azure VM
-alongside Yume. Cloudflare Tunnel forwards this hostname to a private,
-connector-restricted listener; Nginx serves React and proxies `/api` to Express
-on the same origin. DevMind has its own Compose project, network and secrets.
-MongoDB Atlas, Upstash Redis, Gemini and Mailjet remain external services.
-
-The API and Nginx containers are limited to 192 MiB and 24 MiB, with container
-swap disabled. Their definitions are in
-[`deploy/azure/compose.yaml`](deploy/azure/compose.yaml). Images are built and
-inspected in GitHub Actions, not on the VM, and published privately to GHCR.
-The **Azure DevMind** workflow builds/publishes on pushes to `main`; a release
-requires manual dispatch on `main` and owner approval in the `azure-devmind`
-environment. The workflow requires successful source CI, deploys the checked
-digests, verifies public DevMind/Yume availability and rolls back DevMind if
-public verification fails. A merge does not automatically deploy to the VM.
-
-Runtime secrets stay in `/etc/devmind/api.env`. The reviewed Compose file,
-current/previous image digests and deployment script are under `/srv/devmind`.
-Use the existing workflow and deployment script for releases and rollback;
-never restart Yume or recreate its connector as part of a DevMind release.
-No production schema migration was required for this deployment.
-
-Password registration/email verification, note persistence after container
-recreation, deletion/logout, embeddings/search and Google OAuth passed
-deployment acceptance. GitHub OAuth sign-in was confirmed by the owner in a
-normal browser. The existing Northflank backend and
-[Vercel frontend](https://dev-mind-nine.vercel.app) remain available for rollback;
-preserve their configuration and provider callbacks.
-
-Yume readiness can intermittently return `503` when Neon wakes up and its
-connection exceeds Yume's two-second readiness deadline. The investigation
-reproduced that timeout without memory/CPU pressure; a failure also predates
-DevMind deployment. The Yume timeout adjustment is deferred to a separate
-follow-up. No readiness configuration change is included in this deployment.
-
-### Other hosting --- Render / Vercel
-
-For an alternative deployment, Render can run the backend from `server` and
-Vercel can build the frontend from `client`. Set `VERCEL_API_ORIGIN` to the
-backend's bare HTTPS origin and allow the exact frontend origin in
-`COOKIE_AUTH_ORIGINS`. This is not the current Azure deployment path.
-
-To test same-origin API routing in an isolated preview, set
-`VERCEL_API_ORIGIN` to the staging Render HTTPS origin without an `/api`
-suffix, allow the exact approved preview origin on the backend, and redeploy.
-
-Authentication uses same-origin cookies. Keep the existing cookie secrets and session database during a coordinated rollout so existing sessions can continue. Previously issued bearer tokens are rejected, and users with only a legacy token need to sign in again.
-
-### Optional email verification for password registration
-
-Enable this on the backend to require a one-time email link before creating a password account. The link expires after 15 minutes. Users enter their name and choose a password after opening it. Existing password accounts and Google or GitHub sign-in continue to use their current login flows.
-
-1. Create a Mailjet account, [verify a sending domain](https://dev.mailjet.com/docs/email-api/getting-started/verify-your-domain), and configure SPF and DKIM. Get the API key and secret for the Mailjet account that verified the sender.
-2. Configure these variables in the local server's ignored environment file or the deployed backend environment (`/etc/devmind/api.env` on the Azure VM):
-
-   | Variable                        | Value                                                                                                             |
-   | ------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
-   | `EMAIL_VERIFICATION_ENABLED`    | `true` to require verification for new password accounts. Defaults to disabled.                                   |
-   | `EMAIL_VERIFICATION_APP_ORIGIN` | Exact browser origin listed in `COOKIE_AUTH_ORIGINS`. Use `https://devmind.quangdung.dev` for current production. |
-   | `MAILJET_API_KEY`               | Mailjet API key. Store only on the backend.                                                                       |
-   | `MAILJET_API_SECRET`            | Mailjet API secret. Store only on the backend.                                                                    |
-   | `MAILJET_SENDER_EMAIL`          | Sender address on the verified Mailjet domain.                                                                    |
-
-3. Deploy the updated frontend and backend, then enable the flag and redeploy the backend. Check that Redis supports `GETDEL` (Redis 6.2 or later). Register with a test inbox and confirm the link opens DevMind, completes registration once, and lets the new account sign in again. Setting the flag to `false` restores the previous password registration flow.
-
-### Optional Google sign-in
-
-1. Open [Google Auth Platform](https://console.cloud.google.com/auth) in your Google Cloud project. In **Branding**, set the app name to DevMind, provide a support email and developer contact, and configure the public home page, privacy policy, and authorized domains for the deployment. Use a verified, owned custom domain if Google cannot verify the shared Vercel hostname for your branding. The origin in the steps below must then be that custom domain.
-2. In **Audience**, choose **External** for personal Google accounts. Keep the app in **Testing** for the first smoke test and add the accounts you intend to test with if Google asks for test users. In **Data Access**, request only `openid`, `email`, and `profile`. Google exempts these basic identity scopes from sensitive-scope verification and the usual test-user restrictions. Review the branding requirements before publishing the production app. [Google publishing and verification requirements](https://developers.google.com/identity/protocols/oauth2/production-readiness/overview)
-3. In **Clients**, create a **Web application** OAuth client. Add the exact **Authorized redirect URI** and leave Authorized JavaScript origins empty for this server-side flow. Use separate credentials for development and production.
-
-   | Environment      | Application origin                 | Authorized redirect URI                                     |
-   | ---------------- | ---------------------------------- | ----------------------------------------------------------- |
-   | Local Vite       | `http://localhost:5173`            | `http://localhost:5173/api/auth/google/callback`            |
-   | Azure production | `https://devmind.quangdung.dev`    | `https://devmind.quangdung.dev/api/auth/google/callback`    |
-   | Vercel rollback  | `https://dev-mind-nine.vercel.app` | `https://dev-mind-nine.vercel.app/api/auth/google/callback` |
-
-4. Configure the following variables on the backend (`/etc/devmind/api.env` on Azure). For local testing, set them in the server's ignored environment file. For a new environment, keep `GOOGLE_AUTH_ENABLED=false` until its OAuth client is configured.
-
-   | Variable                    | Value                                                                       |
-   | --------------------------- | --------------------------------------------------------------------------- |
-   | `GOOGLE_AUTH_ENABLED`       | `false` by default. Set to `true` in the configured smoke-test environment. |
-   | `GOOGLE_AUTH_CLIENT_ID`     | Web application client ID.                                                  |
-   | `GOOGLE_AUTH_CLIENT_SECRET` | Web application client secret. Store on the backend only.                   |
-   | `GOOGLE_AUTH_APP_ORIGIN`    | Exact public application origin, also present in `COOKIE_AUTH_ORIGINS`.     |
-   | `GOOGLE_AUTH_CALLBACK_URI`  | Exact registered URI from the table for that origin.                        |
-
-5. Deploy through the workflow for the selected environment. On Azure, Nginx forwards the same-origin callback to Express; Google secrets stay on the backend. For Vercel rollback/preview hosting, retain `VERCEL_API_ORIGIN` for its backend rewrite. Use a fixed approved origin for each OAuth client. Keep Google disabled on dynamic preview URLs. Ensure platform access logs, analytics, and error monitoring omit the callback query string and all cookie headers.
-6. Before enabling a new production environment, complete a real Google sign-in on the explicitly configured development or staging origin. Check that the browser returns to DevMind and that reload and logout work. Verify MongoDB has the unique partial index on `accounts.identities.google` and that Redis supports `GETDEL` (Redis 6.2 or later). Mongoose builds the additive index on schema initialization. Deployments with automatic index creation disabled must provision this specific index before enabling Google. Publish the production OAuth app when ready, then set `GOOGLE_AUTH_ENABLED=true` on the backend and redeploy.
-7. To roll back Google sign-in, set `GOOGLE_AUTH_ENABLED=false` and redeploy the backend. Existing DevMind sessions and password sign-in continue to work. Provider-only accounts need Google enabled again to start a new session.
-
-### Optional GitHub sign-in
-
-Create a GitHub OAuth App for each environment. DevMind requests only `user:email` and uses the numeric GitHub user ID to identify the account. Signing in with an email already used by DevMind requires using the existing sign-in method first, then choosing **Connect GitHub** in **Sign-in methods**.
-
-| Environment      | Homepage URL                       | Authorization callback URL                                  |
-| ---------------- | ---------------------------------- | ----------------------------------------------------------- |
-| Local Vite       | `http://localhost:5173`            | `http://localhost:5173/api/auth/github/callback`            |
-| Azure production | `https://devmind.quangdung.dev`    | `https://devmind.quangdung.dev/api/auth/github/callback`    |
-| Vercel rollback  | `https://dev-mind-nine.vercel.app` | `https://dev-mind-nine.vercel.app/api/auth/github/callback` |
-
-Set the following variables in the local server's ignored environment file or in the hosted backend's environment. Add the exact homepage origin to `COOKIE_AUTH_ORIGINS`. Leave the feature disabled until the OAuth App is configured.
-
-| Variable                    | Value                                                         |
-| --------------------------- | ------------------------------------------------------------- |
-| `GITHUB_AUTH_ENABLED`       | Set to `true` to enable GitHub sign-in. Defaults to disabled. |
-| `GITHUB_AUTH_CLIENT_ID`     | OAuth App client ID.                                          |
-| `GITHUB_AUTH_CLIENT_SECRET` | OAuth App client secret. Store only on the backend.           |
-| `GITHUB_AUTH_APP_ORIGIN`    | Exact homepage origin from the table for the environment.     |
-| `GITHUB_AUTH_CALLBACK_URI`  | Exact registered authorization callback URL.                  |
-
-Before enabling GitHub in production, verify Redis supports `GETDEL` and MongoDB has the unique partial index on `accounts.identities.github`. If automatic index creation is disabled, provision that index before enabling the provider. Check that hosted logs omit callback query strings and cookie headers. Smoke-test GitHub sign-in, reload, logout, and explicit linking with an existing account. To roll back, set `GITHUB_AUTH_ENABLED=false` and redeploy the backend. Accounts with GitHub as their only sign-in method need GitHub enabled to start a new session.
-
-## 📡 API Overview
-
----
-
-Method Endpoint Description
-
----
-
-`POST` `/api/auth/register` Create a new user
-
-`POST` `/api/auth/login` Sign in and set session cookies
-
-`GET` `/api/notes` List all user notes;
-supports tag/collection
-filtering
-
-`POST` `/api/notes` Create a new note and
-trigger embedding
-generation
-
-`GET` `/api/notes/:id` Get a note with related
-suggestions
-
-`PUT` `/api/notes/:id` Update a note
-
-`DELETE` `/api/notes/:id` Delete a note
-
-`POST` `/api/notes/search` Perform semantic search
-using a
-natural-language query
-
-`GET` `/api/collections` List user collections
-
-`GET` `/api/tags` List user tags
------------------------------------------------------------------------
-
-Full API documentation is available in the source code.
-
-## 🧠 Semantic Search Design
-
-DevMind uses a dual-scoring approach to combine semantic understanding
-with useful keyword signals.
-
-### 1. Semantic Score
-
-The query is converted into an embedding using the Gemini embedding
-model. Each note also has an embedding.
-
-DevMind calculates the **cosine similarity** between the query embedding
-and each note embedding.
-
-A higher semantic score means the note is more semantically related to
-the query.
-
-### 2. Keyword Ratio
-
-DevMind also calculates the fraction of meaningful query words that
-appear in the note's title or content.
-
-This provides an additional signal when multiple notes have very similar
-semantic scores.
-
-### 3. Hybrid Ranking
-
-Semantic similarity remains the **primary ranking signal**.
-
-When several notes have very close semantic scores --- within `0.05` ---
-the keyword ratio is used as a tie-breaker.
-
-This keeps search focused on **meaning** while still rewarding useful
-keyword overlap.
-
-### Example
-
-A user might search:
-
-> "How do I temporarily save my uncommitted Git changes?"
-
-Even if the user does not remember the exact wording of a note such as
-**"Git Stash and Cherry-Pick"**, semantic search can still identify it
-as a relevant result.
-
-## 🛡️ Graceful AI Failure Handling
-
-Embedding generation is treated as an enhancement rather than a
-requirement for successfully saving a note.
-
-If the Gemini embedding service fails:
-
-1.  The note can still be saved.
-2.  Its embedding status is recorded as failed.
-3.  The user does not lose the note because of an external AI/API
-    failure.
-4.  Semantic-search functionality can continue for notes that have valid
-    embeddings.
-
-This design allows the core note-taking functionality to degrade
-gracefully when the AI service is temporarily unavailable.
-
-## 👥 Contributing
-
-DevMind is a student project, but contributions are welcome.
-
-If you have an improvement:
-
-1.  Fork the repository.
-2.  Create a feature branch.
-3.  Make your changes.
-4.  Commit and push your branch.
-5.  Open a pull request.
-
-For bugs or feature ideas, please open an issue.
+Create an ignored `server/.env` with your development settings:
+
+```dotenv
+NODE_ENV=development
+MONGODB_URI=mongodb://127.0.0.1:27017/devmind
+REDIS_URL=redis://127.0.0.1:6379
+GEMINI_API_KEY=replace-with-your-development-key
+COOKIE_AUTH_ORIGINS=http://localhost:5173
+COOKIE_AUTH_JWT_SECRET=replace-with-a-random-jwt-secret-at-least-32-characters
+COOKIE_AUTH_CSRF_SECRET=replace-with-a-different-random-csrf-secret-at-least-32-characters
+```
+
+Replace the placeholders before starting. Generate each secret independently
+with `openssl rand -hex 32`; do not reuse production credentials. Password
+registration works without Mailjet when email verification is disabled.
+
+```sh
+pnpm dev
+```
+
+| Service | Local address         |
+| ------- | --------------------- |
+| Web     | http://localhost:5173 |
+| API     | http://localhost:8080 |
+
+If the API uses another address, set `DEVMIND_DEV_API_ORIGIN` in the Vite process
+environment. Include the exact browser origin in `COOKIE_AUTH_ORIGINS`.
+
+### Configuration
+
+| Setting                                             | Purpose                                                    |
+| --------------------------------------------------- | ---------------------------------------------------------- |
+| `MONGODB_URI`, `REDIS_URL`                          | Database and Redis connections                             |
+| `GEMINI_API_KEY`                                    | Embeddings and organization suggestions                    |
+| `COOKIE_AUTH_ORIGINS`                               | Exact browser origins allowed to use cookie authentication |
+| `COOKIE_AUTH_JWT_SECRET`, `COOKIE_AUTH_CSRF_SECRET` | Distinct backend-only signing secrets                      |
+| `EMAIL_VERIFICATION_ENABLED`                        | Enable one-time registration links through Mailjet         |
+| `GOOGLE_AUTH_ENABLED`, `GITHUB_AUTH_ENABLED`        | Enable configured OAuth providers                          |
+
+See the [deployment and authentication guide](deploy/azure/README.md) for full
+provider variables, callback URLs, token lifetimes and optional demo settings.
+Keep secrets out of frontend variables, images, source control and logs.
+
+## API overview
+
+| Method                 | Endpoint                                | Purpose                                                 |
+| ---------------------- | --------------------------------------- | ------------------------------------------------------- |
+| `GET`                  | `/api/auth/csrf`                        | Obtain a credential or session CSRF proof               |
+| `POST`                 | `/api/auth/register`, `/api/auth/login` | Register or sign in with a password                     |
+| `GET`                  | `/api/auth/session`                     | Discover the current cookie session                     |
+| `POST`                 | `/api/auth/refresh`, `/api/auth/logout` | Rotate or revoke the session                            |
+| `GET`                  | `/api/notes?page=true`                  | Browse owned notes with optional tag/collection filters |
+| `POST`                 | `/api/notes`                            | Save a note and generate its embedding                  |
+| `GET`, `PUT`, `DELETE` | `/api/notes/:id`                        | Read, update or delete an owned note                    |
+| `POST`                 | `/api/notes/search`                     | Search with `mode: "exact"` or `mode: "semantic"`       |
+| `POST`                 | `/api/notes/suggestions`                | Suggest tags and collections for a draft                |
+| `GET`                  | `/api/collections`, `/api/tags`         | Browse owned organization metadata                      |
+| `GET`                  | `/api/health`, `/api/ready`             | API liveness and MongoDB/Redis readiness                |
+
+Note and metadata endpoints require authentication. Browser writes also require
+the appropriate CSRF proof; cookie credentials alone are insufficient. Route
+contracts live in [`server/src/routes`](server/src/routes); provider setup and
+security requirements are in the [authentication guide](deploy/azure/README.md#provider-configuration).
+
+## Testing
+
+```sh
+pnpm check                       # Formatting, lint, types, builds and API tests
+pnpm --dir client exec playwright install --only-shell chromium
+pnpm --dir client test            # Browser regression tests
+```
+
+The API suite uses Node.js's test runner, module mocks and Supertest. Some
+integration tests are opt-in and require disposable MongoDB/Redis instances;
+CI supplies those services for session, ownership and registration tests.
+Browser tests cover cookie authentication and workspace interactions. Use
+isolated test databases: test suites create and delete records.
+
+## Deployment
+
+Nginx and Express run as separate containers on an Azure VM, behind an existing
+Cloudflare Tunnel and a connector-restricted private listener. MongoDB Atlas,
+Upstash Redis, Gemini and Mailjet remain external services. The Compose project
+has its own network, runtime secrets and resource limits.
+
+The **Azure DevMind** workflow builds and inspects images on GitHub runners,
+tests them under production container limits and publishes them privately to
+GHCR. Pushes to `main` publish images; deployment requires manual dispatch on
+`main`, successful source CI and owner approval in the `azure-devmind`
+environment. Public verification failures trigger application rollback.
+
+The [deployment guide](deploy/azure/README.md) covers immutable image releases,
+private runtime configuration, database maintenance and recovery. Preserve the
+existing signing secrets, session database and provider callbacks when releasing
+or rolling back. The Northflank backend and Vercel frontend remain available as
+a hosting rollback option.
+
+## Project structure
+
+```text
+client/src/        React workspace, Markdown editor and cookie-session client
+client/test/       Playwright browser tests
+server/src/        Express routes, controllers, services and Mongoose models
+server/test/       API, auth, concurrency and service tests
+server/scripts/    Deployment smoke and database maintenance commands
+deploy/azure/      Container routing, release workflow support and recovery guide
+```
+
+## Documentation
+
+- [Deployment, authentication and recovery](deploy/azure/README.md)
+- [Database tag-index migration](deploy/azure/README.md#database-maintenance-and-demo-billing)
+- [API route definitions](server/src/routes)
+- [CI workflow](.github/workflows/ci.yml)
+
+## Contributing
+
+Open an issue for a bug or proposed improvement. Make focused changes on a
+feature branch, run `pnpm check`, and open a pull request with the behavior and
+validation described. The repository owner reviews and merges changes.
