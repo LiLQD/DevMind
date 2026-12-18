@@ -1,0 +1,183 @@
+name: Azure DevMind
+on:
+  pull_request:
+    branches: [main]
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: azure-devmind-${{ github.ref }}
+  cancel-in-progress: false
+jobs:
+  images:
+    if: github.event_name != 'pull_request' || (github.event.pull_request.head.repo.full_name == github.repository && github.head_ref == 'deploy/azure-devmind')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    outputs:
+      api_image: ${{ steps.publish.outputs.api_image }}
+      web_image: ${{ steps.publish.outputs.web_image }}
+      revision: ${{ steps.source.outputs.revision }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+      - name: Record source
+        id: source
+        run: echo "revision=$(git rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+      - name: Build on the runner
+        env:
+          REVISION: ${{ steps.source.outputs.revision }}
+        run: |
+          set -euo pipefail
+          for target in runtime web; do
+            kind=api; [[ "$target" == web ]] && kind=web
+            docker build --target "$target" --label "org.opencontainers.image.source=https://github.com/$GITHUB_REPOSITORY" \
+              --label "org.opencontainers.image.revision=$REVISION" -t "devmind-$kind:checked" .
+          done
+      - name: Inspect complete layers before publication
+        run: python3 deploy/azure/audit-images.py devmind-api:checked devmind-web:checked
+      - name: Verify images within production memory limits
+        run: |
+          set -euo pipefail
+          umask 077
+          {
+            echo NODE_ENV=production
+            echo PORT=8080
+            echo NODE_OPTIONS=--max-old-space-size=96
+            echo MONGODB_URI=mongodb://mongo:27017/devmind_image_check
+            echo REDIS_URL=redis://redis:6379
+            echo GEMINI_API_KEY=disposable-image-check
+            echo COOKIE_AUTH_ORIGINS=https://devmind.quangdung.dev
+            printf 'COOKIE_AUTH_JWT_SECRET=%s\n' "$(openssl rand -hex 32)"
+            printf 'COOKIE_AUTH_CSRF_SECRET=%s\n' "$(openssl rand -hex 32)"
+          } > "$RUNNER_TEMP/image-check.env"
+          cat > "$RUNNER_TEMP/release.env" <<VARS
+          API_IMAGE=devmind-api:checked
+          WEB_IMAGE=devmind-web:checked
+          API_ENV_FILE=$RUNNER_TEMP/image-check.env
+          LISTEN_IP=127.0.0.1
+          VARS
+          compose() {
+            docker compose --project-name devmind-check --project-directory "$GITHUB_WORKSPACE" \
+              -f deploy/azure/compose.yaml --env-file "$RUNNER_TEMP/release.env" "$@"
+          }
+          compose create
+          docker run -d --name mongo --network devmind-check_app --ip 172.30.20.4 mongo:8
+          docker run -d --name redis --network devmind-check_app --ip 172.30.20.5 redis:7
+          if ! compose up -d --wait --wait-timeout 120; then
+            compose logs --tail 30 api nginx
+            exit 1
+          fi
+          for attempt in {1..30}; do
+            if curl -fsS http://127.0.0.1:18081/api/ready >/dev/null; then break; fi
+            sleep 3
+          done
+          node server/scripts/deployment-smoke.mjs http://127.0.0.1:18081
+          curl -fsS http://127.0.0.1:18081/ | grep -q '<div id="root"></div>'
+          test "$(curl -s -o /dev/null -w '%{http_code}' -X POST -H 'Origin: https://invalid.example' http://127.0.0.1:18081/api/auth/login)" = 403
+          test "$(docker inspect devmind-check-api-1 --format '{{.State.OOMKilled}}')" = false
+          docker stats --no-stream --format '{{.Name}} {{.MemUsage}}' devmind-check-api-1 devmind-check-nginx-1
+      - name: Publish inspected immutable images
+        id: publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REVISION: ${{ steps.source.outputs.revision }}
+        run: |
+          set -euo pipefail
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
+          printf '%s' "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for kind in api web; do
+            ref="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/devmind-$kind:$REVISION"
+            docker tag "devmind-$kind:checked" "$ref"
+            published=false
+            for attempt in {1..3}; do
+              if docker push --quiet "$ref"; then published=true; break; fi
+              sleep 5
+            done
+            [[ "$published" == true ]]
+            digest=$(docker buildx imagetools inspect "$ref" --format '{{.Manifest.Digest}}')
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+            echo "${kind}_image=${ref%:*}@$digest" >> "$GITHUB_OUTPUT"
+          done
+  deploy:
+    if: github.event_name != 'push'
+    needs: images
+    runs-on: ubuntu-latest
+    environment: azure-devmind
+    permissions:
+      contents: read
+      packages: read
+      actions: read
+      id-token: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      API_IMAGE: ${{ needs.images.outputs.api_image }}
+      WEB_IMAGE: ${{ needs.images.outputs.web_image }}
+      REVISION: ${{ needs.images.outputs.revision }}
+      AZURE_RESOURCE_GROUP: ${{ vars.AZURE_RESOURCE_GROUP }}
+      AZURE_VM_NAME: ${{ vars.AZURE_VM_NAME }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.images.outputs.revision }}
+      - name: Require successful CI for this source
+        run: |
+          set -euo pipefail
+          for attempt in {1..40}; do
+            conclusion=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow ci.yml --commit "$REVISION" --json status,conclusion --jq 'map(select(.status == "completed")) | .[0].conclusion // ""')
+            if [[ "$conclusion" == success ]]; then exit 0; fi
+            if [[ -n "$conclusion" ]]; then echo 'Source CI did not pass.'; exit 1; fi
+            sleep 15
+          done
+          echo 'Checked-source CI was not available.'
+          exit 1
+      - uses: azure/login@v3
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - name: Deploy only the DevMind Compose project
+        id: release
+        env:
+          TRANSFER_CERT: ${{ vars.VM_TRANSFER_CERT }}
+        run: |
+          set -euo pipefail
+          umask 077
+          printf '%s\n' "$TRANSFER_CERT" > "$RUNNER_TEMP/transfer.crt"
+          printf '%s' "$GH_TOKEN" | openssl cms -encrypt -binary -aes-256-cbc -outform DER \
+            -out "$RUNNER_TEMP/registry.cms" "$RUNNER_TEMP/transfer.crt"
+          sealed=$(base64 -w0 "$RUNNER_TEMP/registry.cms")
+          marker="DEVMIND_DEPLOY_OK:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT"
+          {
+            printf 'set -eu\nexport DOCKER_CONFIG=/run/devmind/docker\ninstall -d -m 700 /run/devmind/docker\n'
+            printf "printf '%%s' '%s' | base64 -d > /run/devmind/registry.cms\n" "$sealed"
+            cat <<'SCRIPT'
+          trap 'docker logout ghcr.io >/dev/null 2>&1 || true; rm -f /run/devmind/registry.cms /run/devmind/docker/config.json' EXIT
+          openssl cms -decrypt -binary -inform DER -in /run/devmind/registry.cms -recip /etc/devmind/transfer.crt -inkey /etc/devmind/transfer.key | docker login ghcr.io -u lilqd --password-stdin
+          SCRIPT
+            printf '/srv/devmind/bin/deploy %q %q\n' "$API_IMAGE" "$WEB_IMAGE"
+            printf "printf '%%s\\n' '%s'\n" "$marker"
+          } > "$RUNNER_TEMP/deploy.sh"
+          az vm run-command invoke -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_VM_NAME" --command-id RunShellScript \
+            --scripts "@$RUNNER_TEMP/deploy.sh" -o json > "$RUNNER_TEMP/result.json"
+          if ! jq -e --arg marker "$marker" '[.value[].message] | join("\n") | gsub("\r"; "") | split("\n") | index($marker) != null' "$RUNNER_TEMP/result.json"; then
+            jq -r '.value[].message' "$RUNNER_TEMP/result.json"
+            exit 1
+          fi
+      - name: Verify public DevMind and Yume availability
+        run: |
+          node server/scripts/deployment-smoke.mjs https://devmind.quangdung.dev
+          node -e 'fetch("https://yume.quangdung.dev/api/ready",{signal:AbortSignal.timeout(15000)}).then(async r=>{if(!r.ok||(await r.json()).status!=="ready")process.exit(1);console.log("Yume remains ready")}).catch(()=>process.exit(1))'
+      - name: Roll back DevMind if public verification fails
+        if: failure() && steps.release.outcome == 'success'
+        run: |
+          set -euo pipefail
+          marker="DEVMIND_ROLLBACK_OK:$GITHUB_RUN_ID:$GITHUB_RUN_ATTEMPT"
+          printf 'set -eu\n/srv/devmind/bin/deploy --rollback\nprintf "%%s\\n" %q\n' "$marker" > "$RUNNER_TEMP/rollback.sh"
+          az vm run-command invoke -g "$AZURE_RESOURCE_GROUP" -n "$AZURE_VM_NAME" --command-id RunShellScript \
+            --scripts "@$RUNNER_TEMP/rollback.sh" -o json > "$RUNNER_TEMP/rollback.json"
+          jq -e --arg marker "$marker" '[.value[].message] | join("\n") | gsub("\r"; "") | split("\n") | index($marker) != null' "$RUNNER_TEMP/rollback.json"
