@@ -4,6 +4,7 @@
 !server/
 !server/package.json
 !server/pnpm-lock.yaml
+!server/pnpm-workspace.yaml
 !server/tsconfig*.json
 !server/src/
 !server/src/**

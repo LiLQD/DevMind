@@ -5,14 +5,14 @@ RUN corepack enable
 COPY package.json ./
 
 FROM tooling AS api-build
-COPY server/package.json server/pnpm-lock.yaml server/
+COPY server/package.json server/pnpm-lock.yaml server/pnpm-workspace.yaml server/
 RUN pnpm --dir server install --frozen-lockfile
 COPY server/tsconfig*.json server/
 COPY server/src server/src
 RUN pnpm --dir server build
 
 FROM tooling AS api-deps
-COPY server/package.json server/pnpm-lock.yaml server/
+COPY server/package.json server/pnpm-lock.yaml server/pnpm-workspace.yaml server/
 RUN pnpm --dir server install --prod --frozen-lockfile
 
 FROM tooling AS web-build
