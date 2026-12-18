@@ -90,7 +90,7 @@ for image in "$api" "$web"; do
   if [[ $rollback == true ]] && docker image inspect "$image" >/dev/null 2>&1; then
     continue
   fi
-  docker pull "$image"
+  docker pull --quiet "$image"
 done
 write_release "$release" "$api" "$web"
 protected_host_ready() {
