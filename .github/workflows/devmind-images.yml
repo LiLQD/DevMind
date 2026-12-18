@@ -1,0 +1,59 @@
+name: DevMind containers
+
+on:
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  smoke:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - name: Build both targets
+        run: |
+          docker build --target api -t devmind-api:test .
+          docker build --target web -t devmind-web:test .
+      - name: Test the tunnel boundary with disposable services
+        run: bash deploy/azure/smoke.sh
+      - name: Save tested images for a manual release
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+        run: docker save devmind-api:test devmind-web:test | gzip > /tmp/images.tar.gz
+      - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+        with:
+          name: tested-images
+          path: /tmp/images.tar.gz
+          retention-days: 1
+
+  publish:
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main'
+    needs: smoke
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: tested-images
+      - name: Publish tested images and record digests
+        env:
+          TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          docker load -i images.tar.gz
+          printf '%s' "$TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          for component in api web; do
+            image="ghcr.io/lilqd/devmind-$component"
+            docker tag "devmind-$component:test" "$image:$GITHUB_SHA"
+            docker push "$image:$GITHUB_SHA"
+            digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$image:$GITHUB_SHA")
+            [[ "$digest" == "$image@sha256:"* ]]
+            echo "DEVMIND_${component^^}_IMAGE=$digest" >> "$GITHUB_STEP_SUMMARY"
+          done
