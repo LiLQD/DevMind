@@ -8,6 +8,8 @@ keywords. It combines vector embeddings powered by Google Gemini with
 hybrid scoring to deliver relevant results even when you don't remember
 the exact words you used.
 
+**Live application:** [devmind.quangdung.dev](https://devmind.quangdung.dev).
+
 ## 🚀 Features
 
 - **Semantic search** -- Find notes by describing what you're looking
@@ -31,13 +33,13 @@ Area Technology
 
 ---
 
-Frontend React 18 + Vite
-Backend Node.js + Express
+Frontend React 19 + TypeScript + Vite
+Backend Node.js 24 + Express 5 + TypeScript
 Database MongoDB (Atlas)
 Vector embeddings Google Gemini (`gemini-embedding-001`)
 Rate limiting Redis + `express-rate-limit`
-Authentication JWT + bcrypt
-Deployment Railway (backend), Vercel (frontend)
+Authentication HttpOnly session cookies, CSRF protection, bcrypt, Google and GitHub OAuth
+Deployment Azure VM + Docker Compose + Nginx + Cloudflare Tunnel
 
 ## 🏗️ Architecture Overview
 
@@ -77,7 +79,7 @@ The backend is organised into four layers:
 ### Prerequisites
 
 - Node.js 24+ for local development and tests (compiled backend supports Node.js 20+)
-- pnpm (or npm)
+- pnpm (use the version pinned in the root `package.json`)
 - MongoDB (local or MongoDB Atlas)
 - Redis (used for rate limiting)
 - A Google Gemini API key
@@ -195,31 +197,56 @@ Variable Description
 
 ---
 
-`VERCEL_API_ORIGIN` Backend HTTPS origin for the same-origin API rewrite
+`VERCEL_API_ORIGIN` Backend HTTPS origin for Vercel fallback/preview deployments. The Azure frontend uses Nginx for same-origin `/api` routing and does not need this variable.
 
 > Never commit real API keys, database credentials, JWT secrets, or
 > other sensitive environment variables to the repository.
 
 ## 🚢 Deployment
 
-The hosted DevMind demo uses Render for the backend and Vercel for the frontend.
+### Current production --- Azure
 
-### Backend --- Render
+DevMind is live at **https://devmind.quangdung.dev** on the existing Azure VM
+alongside Yume. Cloudflare Tunnel forwards this hostname to a private,
+connector-restricted listener; Nginx serves React and proxies `/api` to Express
+on the same origin. DevMind has its own Compose project, network and secrets.
+MongoDB Atlas, Upstash Redis, Gemini and Mailjet remain external services.
 
-1.  Connect the GitHub repository to Render.
-2.  Set the root directory to `server`.
-3.  Configure the required environment variables.
-4.  Deploy the service.
+The API and Nginx containers are limited to 192 MiB and 24 MiB, with container
+swap disabled. Their definitions are in
+[`deploy/azure/compose.yaml`](deploy/azure/compose.yaml). Images are built and
+inspected in GitHub Actions, not on the VM, and published privately to GHCR.
+The **Azure DevMind** workflow builds/publishes on pushes to `main`; a release
+requires manual dispatch on `main` and owner approval in the `azure-devmind`
+environment. The workflow requires successful source CI, deploys the checked
+digests, verifies public DevMind/Yume availability and rolls back DevMind if
+public verification fails. A merge does not automatically deploy to the VM.
 
-### Frontend --- Vercel
+Runtime secrets stay in `/etc/devmind/api.env`. The reviewed Compose file,
+current/previous image digests and deployment script are under `/srv/devmind`.
+Use the existing workflow and deployment script for releases and rollback;
+never restart Yume or recreate its connector as part of a DevMind release.
+No production schema migration was required for this deployment.
 
-1.  Connect the GitHub repository to Vercel.
-2.  Set the root directory to `client`.
-3.  Set `VERCEL_API_ORIGIN` to the deployed backend HTTPS origin and include the frontend hostname in `COOKIE_AUTH_ORIGINS` on the backend.
-4.  Deploy the frontend.
+Password registration/email verification, note persistence after container
+recreation, deletion/logout, embeddings/search and Google OAuth passed
+deployment acceptance. GitHub OAuth sign-in was confirmed by the owner in a
+normal browser. The existing Northflank backend and
+[Vercel frontend](https://dev-mind-nine.vercel.app) remain available for rollback;
+preserve their configuration and provider callbacks.
 
-Both platforms support automatic deployments when changes are pushed to
-`main`.
+Yume readiness can intermittently return `503` when Neon wakes up and its
+connection exceeds Yume's two-second readiness deadline. The investigation
+reproduced that timeout without memory/CPU pressure; a failure also predates
+DevMind deployment. The Yume timeout adjustment is deferred to a separate
+follow-up. No readiness configuration change is included in this deployment.
+
+### Other hosting --- Render / Vercel
+
+For an alternative deployment, Render can run the backend from `server` and
+Vercel can build the frontend from `client`. Set `VERCEL_API_ORIGIN` to the
+backend's bare HTTPS origin and allow the exact frontend origin in
+`COOKIE_AUTH_ORIGINS`. This is not the current Azure deployment path.
 
 To test same-origin API routing in an isolated preview, set
 `VERCEL_API_ORIGIN` to the staging Render HTTPS origin without an `/api`
@@ -232,12 +259,12 @@ Authentication uses same-origin cookies. Keep the existing cookie secrets and se
 Enable this on the backend to require a one-time email link before creating a password account. The link expires after 15 minutes. Users enter their name and choose a password after opening it. Existing password accounts and Google or GitHub sign-in continue to use their current login flows.
 
 1. Create a Mailjet account, [verify a sending domain](https://dev.mailjet.com/docs/email-api/getting-started/verify-your-domain), and configure SPF and DKIM. Get the API key and secret for the Mailjet account that verified the sender.
-2. Configure these variables in the local server's ignored environment file or on the backend service in Render:
+2. Configure these variables in the local server's ignored environment file or the deployed backend environment (`/etc/devmind/api.env` on the Azure VM):
 
    | Variable                        | Value                                                                                                             |
    | ------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
    | `EMAIL_VERIFICATION_ENABLED`    | `true` to require verification for new password accounts. Defaults to disabled.                                   |
-   | `EMAIL_VERIFICATION_APP_ORIGIN` | Exact browser origin listed in `COOKIE_AUTH_ORIGINS`. Use `https://dev-mind-nine.vercel.app` for the hosted demo. |
+   | `EMAIL_VERIFICATION_APP_ORIGIN` | Exact browser origin listed in `COOKIE_AUTH_ORIGINS`. Use `https://devmind.quangdung.dev` for current production. |
    | `MAILJET_API_KEY`               | Mailjet API key. Store only on the backend.                                                                       |
    | `MAILJET_API_SECRET`            | Mailjet API secret. Store only on the backend.                                                                    |
    | `MAILJET_SENDER_EMAIL`          | Sender address on the verified Mailjet domain.                                                                    |
@@ -250,12 +277,13 @@ Enable this on the backend to require a one-time email link before creating a pa
 2. In **Audience**, choose **External** for personal Google accounts. Keep the app in **Testing** for the first smoke test and add the accounts you intend to test with if Google asks for test users. In **Data Access**, request only `openid`, `email`, and `profile`. Google exempts these basic identity scopes from sensitive-scope verification and the usual test-user restrictions. Review the branding requirements before publishing the production app. [Google publishing and verification requirements](https://developers.google.com/identity/protocols/oauth2/production-readiness/overview)
 3. In **Clients**, create a **Web application** OAuth client. Add the exact **Authorized redirect URI** and leave Authorized JavaScript origins empty for this server-side flow. Use separate credentials for development and production.
 
-   | Environment | Application origin                 | Authorized redirect URI                                     |
-   | ----------- | ---------------------------------- | ----------------------------------------------------------- |
-   | Local Vite  | `http://localhost:5173`            | `http://localhost:5173/api/auth/google/callback`            |
-   | Hosted demo | `https://dev-mind-nine.vercel.app` | `https://dev-mind-nine.vercel.app/api/auth/google/callback` |
+   | Environment      | Application origin                 | Authorized redirect URI                                     |
+   | ---------------- | ---------------------------------- | ----------------------------------------------------------- |
+   | Local Vite       | `http://localhost:5173`            | `http://localhost:5173/api/auth/google/callback`            |
+   | Azure production | `https://devmind.quangdung.dev`    | `https://devmind.quangdung.dev/api/auth/google/callback`    |
+   | Vercel rollback  | `https://dev-mind-nine.vercel.app` | `https://dev-mind-nine.vercel.app/api/auth/google/callback` |
 
-4. On Render, configure the following variables. For local testing, set them in the server's ignored environment file. Keep `GOOGLE_AUTH_ENABLED=false` for the first production deployment.
+4. Configure the following variables on the backend (`/etc/devmind/api.env` on Azure). For local testing, set them in the server's ignored environment file. For a new environment, keep `GOOGLE_AUTH_ENABLED=false` until its OAuth client is configured.
 
    | Variable                    | Value                                                                       |
    | --------------------------- | --------------------------------------------------------------------------- |
@@ -265,18 +293,19 @@ Enable this on the backend to require a one-time email link before creating a pa
    | `GOOGLE_AUTH_APP_ORIGIN`    | Exact public application origin, also present in `COOKIE_AUTH_ORIGINS`.     |
    | `GOOGLE_AUTH_CALLBACK_URI`  | Exact registered URI from the table for that origin.                        |
 
-5. Deploy Render, then Vercel. Keep the existing `VERCEL_API_ORIGIN` set to the Render backend's bare HTTPS origin. The existing same-origin rewrite forwards the callback to Express. Vercel needs no Google environment variables. Use a fixed approved origin for each OAuth client. Keep Google disabled on dynamic preview URLs. Ensure platform access logs, analytics, and error monitoring omit the callback query string and all cookie headers.
-6. Before enabling production, complete a real Google sign-in on the explicitly configured development or staging origin. Check that the browser returns to DevMind and that reload and logout work. Verify MongoDB has the unique partial index on `accounts.identities.google` and that Redis supports `GETDEL` (Redis 6.2 or later). Mongoose builds the additive index on schema initialization. Deployments with automatic index creation disabled must provision this specific index before enabling Google. Publish the production OAuth app when ready, then set `GOOGLE_AUTH_ENABLED=true` on Render and redeploy.
-7. To roll back Google sign-in, set `GOOGLE_AUTH_ENABLED=false` and redeploy Render. Existing DevMind sessions and password sign-in continue to work. Provider-only accounts need Google enabled again to start a new session.
+5. Deploy through the workflow for the selected environment. On Azure, Nginx forwards the same-origin callback to Express; Google secrets stay on the backend. For Vercel rollback/preview hosting, retain `VERCEL_API_ORIGIN` for its backend rewrite. Use a fixed approved origin for each OAuth client. Keep Google disabled on dynamic preview URLs. Ensure platform access logs, analytics, and error monitoring omit the callback query string and all cookie headers.
+6. Before enabling a new production environment, complete a real Google sign-in on the explicitly configured development or staging origin. Check that the browser returns to DevMind and that reload and logout work. Verify MongoDB has the unique partial index on `accounts.identities.google` and that Redis supports `GETDEL` (Redis 6.2 or later). Mongoose builds the additive index on schema initialization. Deployments with automatic index creation disabled must provision this specific index before enabling Google. Publish the production OAuth app when ready, then set `GOOGLE_AUTH_ENABLED=true` on the backend and redeploy.
+7. To roll back Google sign-in, set `GOOGLE_AUTH_ENABLED=false` and redeploy the backend. Existing DevMind sessions and password sign-in continue to work. Provider-only accounts need Google enabled again to start a new session.
 
 ### Optional GitHub sign-in
 
 Create a GitHub OAuth App for each environment. DevMind requests only `user:email` and uses the numeric GitHub user ID to identify the account. Signing in with an email already used by DevMind requires using the existing sign-in method first, then choosing **Connect GitHub** in **Sign-in methods**.
 
-| Environment | Homepage URL                       | Authorization callback URL                                  |
-| ----------- | ---------------------------------- | ----------------------------------------------------------- |
-| Local Vite  | `http://localhost:5173`            | `http://localhost:5173/api/auth/github/callback`            |
-| Hosted demo | `https://dev-mind-nine.vercel.app` | `https://dev-mind-nine.vercel.app/api/auth/github/callback` |
+| Environment      | Homepage URL                       | Authorization callback URL                                  |
+| ---------------- | ---------------------------------- | ----------------------------------------------------------- |
+| Local Vite       | `http://localhost:5173`            | `http://localhost:5173/api/auth/github/callback`            |
+| Azure production | `https://devmind.quangdung.dev`    | `https://devmind.quangdung.dev/api/auth/github/callback`    |
+| Vercel rollback  | `https://dev-mind-nine.vercel.app` | `https://dev-mind-nine.vercel.app/api/auth/github/callback` |
 
 Set the following variables in the local server's ignored environment file or in the hosted backend's environment. Add the exact homepage origin to `COOKIE_AUTH_ORIGINS`. Leave the feature disabled until the OAuth App is configured.
 
