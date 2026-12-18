@@ -1,0 +1,57 @@
+name: devmind
+
+x-runtime: &runtime
+  restart: unless-stopped
+  init: true
+  read_only: true
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+  tmpfs:
+    - /tmp:size=16m,mode=1777
+  logging:
+    driver: json-file
+    options:
+      max-size: 5m
+      max-file: "2"
+
+services:
+  devmind-api:
+    <<: *runtime
+    image: ${DEVMIND_API_IMAGE:?Set the API image digest}
+    env_file: ${DEVMIND_ENV_FILE:-/etc/devmind/api.env}
+    environment:
+      NODE_ENV: production
+      PORT: "8080"
+      TRUST_PROXY: "1"
+    mem_limit: 224m
+    cpus: 0.75
+    networks: [app]
+    healthcheck:
+      test:
+        [
+          CMD,
+          node,
+          -e,
+          'fetch("http://127.0.0.1:8080/api/health",{signal:AbortSignal.timeout(3000)}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))',
+        ]
+      interval: 30s
+      timeout: 5s
+      start_period: 20s
+      retries: 3
+
+  devmind-web:
+    <<: *runtime
+    image: ${DEVMIND_WEB_IMAGE:?Set the web image digest}
+    mem_limit: 32m
+    cpus: 0.2
+    networks: [app, edge]
+    depends_on:
+      devmind-api:
+        condition: service_healthy
+
+networks:
+  app:
+    driver: bridge
+  edge:
+    external: true
+    name: ${DEVMIND_EDGE_NETWORK:?Set the existing tunnel network}
