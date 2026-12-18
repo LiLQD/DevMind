@@ -25,7 +25,8 @@ services:
       PORT: "8080"
       TRUST_PROXY: "1"
       NODE_OPTIONS: --max-old-space-size=96
-    tmpfs: [/tmp:size=16m, mode=1777]
+    tmpfs:
+      - "/tmp:size=16m,mode=1777"
     mem_limit: 192m
     memswap_limit: 192m
     cpus: 0.5
@@ -48,7 +49,8 @@ services:
   nginx:
     <<: *runtime
     image: ${WEB_IMAGE:?Approved web digest required}
-    tmpfs: [/tmp:size=8m, mode=1777]
+    tmpfs:
+      - "/tmp:size=8m,mode=1777"
     mem_limit: 24m
     memswap_limit: 24m
     cpus: 0.1
