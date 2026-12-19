@@ -162,7 +162,7 @@ test("bulk imports Markdown through the proxy and downloads the full export", as
     { name: "devmind-access", value: "test-cookie", url: origin },
   ]);
   await page.goto(origin);
-  await page.getByRole("button", { name: "Import md", exact: true }).click();
+  await page.getByRole("button", { name: "Import", exact: true }).click();
   await page.getByRole("button", { name: "Bulk import" }).click();
   const dialog = page.getByRole("dialog", { name: "Bulk Markdown import" });
   await dialog.locator('input[type="file"]').setInputFiles({
