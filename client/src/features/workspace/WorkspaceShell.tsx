@@ -1,5 +1,14 @@
-import { createContext, useContext, useEffect, useRef, useState } from "react";
-import type { ReactNode } from "react";
+import {
+  createContext,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
+import type { CSSProperties, ReactNode } from "react";
+import PanelResizeHandle from "./PanelResizeHandle";
+import { usePanelWidths } from "./usePanelWidths";
 
 import WorkspaceIcon from "./WorkspaceIcon";
 
@@ -7,6 +16,7 @@ type Panels = { navigation: boolean; browse: boolean; details: boolean | null };
 const storageKey = "devmind-workspace-layout";
 const defaultPanels: Panels = { navigation: true, browse: true, details: null };
 export const mobileWorkspace = "(max-width: 800px)";
+export const focusSearchEvent = "devmind-focus-search";
 
 function readPanels(): Panels {
   try {
@@ -71,13 +81,13 @@ export function FocusControl() {
   return (
     <button
       type="button"
-      className="secondary-btn focus-control"
+      className="workspace-icon-button focus-control"
+      title={context.focused ? "Exit focus mode" : "Focus mode"}
       aria-pressed={context.focused}
       aria-label={context.focused ? "Exit focus mode" : "Focus mode"}
       onClick={context.toggle}
     >
       <WorkspaceIcon name="focus" />
-      <span>{context.focused ? "Exit focus mode" : "Focus mode"}</span>
     </button>
   );
 }
@@ -109,6 +119,7 @@ export default function WorkspaceShell({
   const [drawer, setDrawer] = useState(false);
   const [mobileDetails, setMobileDetails] = useState(false);
   const [focused, setFocused] = useState(false);
+  const [searchFocusRequest, setSearchFocusRequest] = useState(0);
   const focusActive = focused && canFocus;
   const drawerOpen = mobile && drawer && !focusActive;
   const detailsVisible = mobile
@@ -116,6 +127,11 @@ export default function WorkspaceShell({
     : (panels.details ?? wide);
   const detailsOverlay =
     Boolean(details) && detailsVisible && !wide && !focusActive;
+  const widths = usePanelWidths(
+    panels.navigation,
+    panels.browse,
+    wide && details && detailsVisible ? 248 : 0,
+  );
   const root = useRef<HTMLElement>(null);
   const navToggle = useRef<HTMLButtonElement>(null);
   const focusPanel = (panel: Panel) =>
@@ -143,6 +159,21 @@ export default function WorkspaceShell({
       wq.removeEventListener("change", update);
     };
   }, []);
+  useEffect(() => {
+    const revealSearch = () => {
+      setFocused(false);
+      setPanels((current) => ({ ...current, browse: true }));
+      setDrawer(false);
+      setSearchFocusRequest((request) => request + 1);
+    };
+    window.addEventListener(focusSearchEvent, revealSearch);
+    return () => window.removeEventListener(focusSearchEvent, revealSearch);
+  }, []);
+  useLayoutEffect(() => {
+    if (searchFocusRequest) {
+      root.current?.querySelector<HTMLInputElement>("#notes-search")?.focus();
+    }
+  }, [searchFocusRequest]);
   useEffect(() => {
     try {
       localStorage.setItem(storageKey, JSON.stringify(panels));
@@ -255,6 +286,12 @@ export default function WorkspaceShell({
         data-details={Boolean(details) && detailsVisible}
         data-focus={focusActive}
         data-drawer={drawerOpen}
+        style={
+          {
+            "--preferred-rail-width": `${widths.navigation}px`,
+            "--preferred-browse-width": `${widths.browse}px`,
+          } as CSSProperties
+        }
       >
         <div
           className="workspace-navigation"
@@ -291,6 +328,14 @@ export default function WorkspaceShell({
           }}
         >
           {navigation}
+          {!mobile && !focusActive && panels.navigation && (
+            <PanelResizeHandle
+              panel="navigation"
+              value={widths.navigation}
+              {...widths.limits.navigation}
+              onResize={(width) => widths.resize("navigation", width)}
+            />
+          )}
         </div>
         {drawerOpen && (
           <button
@@ -307,6 +352,14 @@ export default function WorkspaceShell({
           inert={drawerOpen}
         >
           {browse}
+          {!mobile && !focusActive && panels.browse && (
+            <PanelResizeHandle
+              panel="browse"
+              value={widths.browse}
+              {...widths.limits.browse}
+              onResize={(width) => widths.resize("browse", width)}
+            />
+          )}
           <div className="browse-reopen">
             <PanelControl panel="browse" reopening />
           </div>

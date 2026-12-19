@@ -35,14 +35,16 @@ export default function SearchBar({
           Search notes
         </label>
         <div className="search-bar-input-wrap">
-          <span className="search-field-icon">
+          <span className="search-field-icon" aria-hidden="true">
             <WorkspaceIcon name="search" />
           </span>
           <input
             id="notes-search"
             ref={searchInputRef}
             type="text"
-            placeholder="Search your notes..."
+            placeholder="Search all notes…"
+            aria-keyshortcuts="Control+K Meta+K"
+            title="Search all notes (Ctrl/Cmd+K)"
             value={query}
             onChange={(e) => setQuery(e.target.value)}
             className="search-bar-input"

@@ -8,6 +8,9 @@ type SidebarProps = Omit<NoteListProps, "emptyMessage" | "emptyHint"> & {
   isSearching: boolean;
   searchMode: SearchMode;
   search: ReactNode;
+  viewLabel: string;
+  submittedQuery: string;
+  onClearSearch: () => void;
   newNoteButtonRef: Ref<HTMLButtonElement>;
   onNewNote: () => void;
   onResumeDraft?: () => void;
@@ -32,6 +35,9 @@ export default function Sidebar({
   isSearching,
   searchMode,
   search,
+  viewLabel,
+  submittedQuery,
+  onClearSearch,
   newNoteButtonRef,
   noteListRef,
   onNewNote,
@@ -53,25 +59,37 @@ export default function Sidebar({
     <aside className="sidebar" aria-label="Browse notes">
       <div className="browse-header">
         <div className="browse-pane-heading">
-          <h2>{favoritesView ? "Favorites" : "Notes"}</h2>
-          <PanelControl panel="browse" />
+          <h2 title={isSearching ? "Search results" : viewLabel}>
+            {isSearching ? "Search results" : viewLabel}
+          </h2>
+          <div className="browse-header-actions">
+            <button
+              ref={newNoteButtonRef}
+              type="button"
+              className="workspace-icon-button"
+              aria-label="New note"
+              title="New note (Alt+Shift+N)"
+              aria-keyshortcuts="Alt+Shift+N"
+              onClick={onNewNote}
+            >
+              <WorkspaceIcon name="plus" />
+            </button>
+            <PanelControl panel="browse" />
+          </div>
         </div>
-        {favoritesView && (
-          <p className="favorites-search-scope">
-            Search covers all your notes.
-          </p>
-        )}
         {search}
-        <div className="browse-heading">
-          <button
-            ref={newNoteButtonRef}
-            type="button"
-            className="primary-btn"
-            onClick={onNewNote}
-          >
-            <WorkspaceIcon name="plus" /> New note
-          </button>
-        </div>
+        {isSearching && (
+          <div className="search-results-context">
+            <span title={submittedQuery}>All notes · “{submittedQuery}”</span>
+            <button
+              type="button"
+              onClick={onClearSearch}
+              title={`Back to ${viewLabel}`}
+            >
+              Back to {viewLabel}
+            </button>
+          </div>
+        )}
         {onResumeDraft && (
           <button
             type="button"
@@ -159,7 +177,7 @@ export default function Sidebar({
           </>
         }
         emptyContent={
-          viewingFavorites && (
+          viewingFavorites ? (
             <div className="empty-notes favorites-empty">
               {!favoritesError && (
                 <>
@@ -176,7 +194,7 @@ export default function Sidebar({
                 Browse notes
               </button>
             </div>
-          )
+          ) : undefined
         }
         notes={notes}
         noteListRef={noteListRef}

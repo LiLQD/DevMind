@@ -16,6 +16,7 @@ import AuthPage from "./components/AuthPage";
 import { demoAccount } from "./features/auth/demo-account";
 import WorkspaceShell, {
   FocusControl,
+  focusSearchEvent,
   mobileWorkspace,
 } from "./features/workspace/WorkspaceShell";
 import NavigationSidebar, {
@@ -285,6 +286,7 @@ function App() {
   const [title, setTitle] = useState("");
   const [content, setContent] = useState("");
   const [query, setQuery] = useState("");
+  const [submittedSearchQuery, setSubmittedSearchQuery] = useState("");
   const [tagInput, setTagInput] = useState("");
 
   // --- Refs ---
@@ -931,6 +933,13 @@ function App() {
     setDeletingNoteId(targetId);
     try {
       await apiRequest(`/notes/${targetId}`, { method: "DELETE" });
+      try {
+        const key = `devmind-last-note:${cookie?.user.id}`;
+        if (localStorage.getItem(key) === targetId)
+          localStorage.removeItem(key);
+      } catch {
+        // Note deletion does not depend on preference storage.
+      }
       favorites.remove(targetId);
       if (selectedNote?._id === targetId) {
         noteRequestRef.current++;
@@ -955,7 +964,7 @@ function App() {
     }
   };
 
-  const viewNote = async (id: string) => {
+  const viewNote = async (id: string, restoring = false) => {
     const request = ++noteRequestRef.current;
     openWorkspace();
     setIsLoadingNote(true);
@@ -968,9 +977,19 @@ function App() {
       const note = unwrapResource<NoteDetail, "note">(data, "note");
       setSelectedNote(note);
       setRelatedNotes(data.relatedNotes || note.relatedNotes || []);
-    } catch {
+    } catch (error) {
       if (request === noteRequestRef.current) {
-        showNotification("Failed to load note.", "error");
+        if (
+          restoring &&
+          error instanceof CookieAuthError &&
+          error.status === 404
+        ) {
+          try {
+            localStorage.removeItem(`devmind-last-note:${cookie?.user.id}`);
+          } catch {
+            // A deleted last note should not prevent browsing.
+          }
+        } else showNotification("Failed to load note.", "error");
       }
     } finally {
       if (request === noteRequestRef.current) {
@@ -1028,6 +1047,7 @@ function App() {
           : null,
       );
       setIsSearching(true);
+      setSubmittedSearchQuery(submittedQuery);
       if (!cursor && results.length === 0)
         showNotification("No matching notes found.", "info");
     } catch (err) {
@@ -1189,7 +1209,7 @@ function App() {
         opener?.inBrowse
           ? undefined
           : selectedNote
-            ? ".note-header-actions .secondary-btn"
+            ? ".edit-note-action"
             : ".main-empty .primary-btn",
       );
     });
@@ -1232,9 +1252,23 @@ function App() {
       )
         return;
       const mod = e.ctrlKey || e.metaKey;
-      const isTyping = ["input", "textarea"].includes(
-        document.activeElement?.tagName?.toLowerCase() ?? "",
+      const isTyping = Boolean(
+        document.activeElement?.closest(
+          "input, textarea, select, [contenteditable]:not([contenteditable='false']), [role='textbox']",
+        ),
       );
+      if (mod && !e.altKey && e.key.toLowerCase() === "k") {
+        e.preventDefault();
+        // Search is intentionally global, including while an editor is open.
+        window.dispatchEvent(new Event(focusSearchEvent));
+        showBrowse(true);
+        return;
+      }
+      if (!isTyping && !mod && e.altKey && e.shiftKey && e.code === "KeyN") {
+        e.preventDefault();
+        beginEditor();
+        return;
+      }
       if (
         mod &&
         e.key === "Enter" &&
@@ -1268,6 +1302,38 @@ function App() {
   });
 
   // --- Effects ---
+  const restoreReading = useEffectEvent(() => {
+    if (!cookie || editor || selectedNote) return;
+    const url = new URL(window.location.href);
+    const explicit =
+      url.searchParams.get("note") ??
+      new URLSearchParams(url.hash.slice(1)).get("note");
+    let id = explicit;
+    if (explicit === null && !window.matchMedia(mobileWorkspace).matches) {
+      try {
+        id = localStorage.getItem(`devmind-last-note:${cookie.user.id}`);
+      } catch {
+        // Browsing remains available when preferences cannot be read.
+      }
+    }
+    if (id && /^[a-zA-Z0-9_-]{1,128}$/.test(id))
+      void viewNote(id, explicit === null);
+  });
+  useEffect(() => {
+    if (sessionKey) restoreReading();
+  }, [sessionKey]);
+  useEffect(() => {
+    if (!cookie || !selectedNote) return;
+    try {
+      localStorage.setItem(
+        `devmind-last-note:${cookie.user.id}`,
+        selectedNote._id,
+      );
+    } catch {
+      // Remembering a note is optional.
+    }
+  }, [cookie, selectedNote?._id]);
+
   useEffect(() => {
     if (sessionKey) {
       // oxlint-disable-next-line react/set-state-in-effect
@@ -1562,6 +1628,19 @@ function App() {
         }
         browse={
           <Sidebar
+            viewLabel={
+              favoritesView
+                ? "Favorites"
+                : selectedCollectionFilter
+                  ? selectedCollectionFilter === uncategorized
+                    ? "Uncategorized"
+                    : (collections.find(
+                        ({ _id }) => _id === selectedCollectionFilter,
+                      )?.name ?? "Collection")
+                  : "Notes"
+            }
+            submittedQuery={submittedSearchQuery}
+            onClearSearch={clearSearch}
             notes={displayNotes}
             favorites={favorites}
             favoritesView={favoritesView}

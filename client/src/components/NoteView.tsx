@@ -78,14 +78,14 @@ export default function NoteView({
           <FavoriteButton note={selectedNote} controls={favorites} />
           <button
             type="button"
-            className="secondary-btn"
+            className="primary-btn edit-note-action"
             onClick={() => onEditNote(selectedNote)}
           >
             <WorkspaceIcon name="edit" /> Edit
           </button>
           <button
             type="button"
-            className="primary-btn share-placeholder"
+            className="secondary-btn share-placeholder"
             disabled
             title="Coming soon"
             aria-label="Share, coming soon"
@@ -120,6 +120,33 @@ export default function NoteView({
           <span className="editorial-collection">
             ◇ {collectionName(selectedNote)}
           </span>
+          <span
+            className="indexing-indicator"
+            data-state={selectedNote.embeddingStatus ?? "pending"}
+            role="status"
+            title={
+              selectedNote.embeddingStatus === "failed"
+                ? "Note saved. Semantic indexing failed; exact search remains available."
+                : selectedNote.embeddingStatus === "success"
+                  ? "Ready for semantic search"
+                  : "Note saved. Semantic indexing is in progress."
+            }
+          >
+            <WorkspaceIcon
+              name={
+                selectedNote.embeddingStatus === "success"
+                  ? "check"
+                  : selectedNote.embeddingStatus === "failed"
+                    ? "info"
+                    : "search"
+              }
+            />
+            {selectedNote.embeddingStatus === "success"
+              ? "Indexed"
+              : selectedNote.embeddingStatus === "failed"
+                ? "Indexing failed"
+                : "Indexing pending"}
+          </span>
         </div>
         {!!selectedNote.tags?.length && (
           <div className="editorial-tags">
@@ -134,16 +161,6 @@ export default function NoteView({
       <article className="note-content">
         <NoteMarkdown content={selectedNote.content} />
       </article>
-      <div className="embedding-status">
-        <span className="state-dot" />
-        <span>
-          {selectedNote.embeddingStatus === "success"
-            ? "Ready for semantic search"
-            : selectedNote.embeddingStatus === "failed"
-              ? "Saved without embedding"
-              : "Embedding in progress"}
-        </span>
-      </div>
     </section>
   );
 }
