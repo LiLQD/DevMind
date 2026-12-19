@@ -60,17 +60,21 @@ export default function NavigationSidebar({
         {bulkImport ? (
           <Disclosure
             className="import-disclosure"
-            label="Import md"
+            label="Import"
             trigger={
               <>
                 <span className="nav-icon" aria-hidden="true">
                   <WorkspaceIcon name="import" />
                 </span>
-                <span className="nav-label">Import md</span>
+                <span className="nav-label">Import</span>
+                <span className="import-chevron" aria-hidden="true">
+                  <WorkspaceIcon name="down" />
+                </span>
               </>
             }
           >
             <button type="button" data-close-drawer onClick={onImport}>
+              <WorkspaceIcon name="note" />
               Import Markdown
             </button>
             {bulkImport}
@@ -79,14 +83,14 @@ export default function NavigationSidebar({
           <button
             type="button"
             className="nav-item"
-            aria-label="Import md"
+            aria-label="Import"
             data-close-drawer
             onClick={onImport}
           >
             <span className="nav-icon" aria-hidden="true">
               <WorkspaceIcon name="import" />
             </span>
-            <span className="nav-label">Import md</span>
+            <span className="nav-label">Import</span>
           </button>
         )}
         <div className="nav-collections-heading">
