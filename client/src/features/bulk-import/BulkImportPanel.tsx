@@ -3,6 +3,7 @@ import type { ChangeEvent } from "react";
 import { fitsNoteRequest, readMarkdownFile } from "../../markdownFile";
 import { maxBulkFiles, readImportResults } from "./api";
 import type { ImportNote, ImportResult } from "./api";
+import WorkspaceIcon from "../workspace/WorkspaceIcon";
 
 type ImportRow =
   | { key: string; filename: string; note: ImportNote; result?: ImportResult }
@@ -134,6 +135,7 @@ export default function BulkImportPanel({
         className="topbar-button"
         onClick={() => dialogRef.current?.showModal()}
       >
+        <WorkspaceIcon name="collection" />
         Bulk import
       </button>
       <dialog

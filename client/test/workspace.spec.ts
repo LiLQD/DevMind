@@ -441,6 +441,76 @@ test("handles account keyboard navigation, placeholders, search, collection filt
   expect(requests.filter((entry) => /favorite|share/.test(entry))).toEqual([]);
 });
 
+for (const theme of ["light", "dark"]) {
+  test(`import dropdown supports keyboard navigation in ${theme} mode`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.addInitScript(
+      (value) => localStorage.setItem("devmind-theme", value),
+      theme,
+    );
+    await mockWorkspace(page, "pro");
+    const trigger = button(page, "Import");
+    const markdown = button(page, "Import Markdown");
+    const bulk = button(page, "Bulk import");
+    const collection = page
+      .getByRole("navigation", { name: "Notes and collections" })
+      .getByRole("button", { name: /^System Design/ });
+    const collectionBefore = await collection.boundingBox();
+    await trigger.focus();
+    await page.keyboard.press("ArrowDown");
+    await expect(markdown).toBeFocused();
+    await expect(trigger).toHaveAttribute("aria-expanded", "true");
+    expect(await collection.boundingBox()).toEqual(collectionBefore);
+    await expect(markdown.locator("svg")).toHaveCount(1);
+    await expect(bulk.locator("svg")).toHaveCount(1);
+    await expect(markdown).toHaveCSS("outline-style", "solid");
+    await expect(markdown).toHaveCSS("outline-width", "2px");
+    await expect(markdown).toHaveCSS("outline-offset", "-2px");
+    await page.keyboard.press("ArrowDown");
+    await expect(bulk).toBeFocused();
+    await page.keyboard.press("ArrowDown");
+    await expect(markdown).toBeFocused();
+    await page.keyboard.press("End");
+    await expect(bulk).toBeFocused();
+    await page.keyboard.press("Home");
+    await expect(markdown).toBeFocused();
+    await page.keyboard.press("ArrowUp");
+    await expect(bulk).toBeFocused();
+    await page.keyboard.press("Escape");
+    await expect(trigger).toBeFocused();
+    await expect(markdown).toBeHidden();
+    await page.keyboard.press("Enter");
+    await page.keyboard.press("Tab");
+    await expect(markdown).toBeFocused();
+    await page.keyboard.press("Tab");
+    await expect(bulk).toBeFocused();
+    await page.keyboard.press("Enter");
+    const dialog = page.getByRole("dialog", { name: "Bulk Markdown import" });
+    await expect(dialog).toBeVisible();
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
+    await expect(trigger).toBeFocused();
+    await trigger.click();
+    await button(page, "Favorites").click();
+    await expect(markdown).toBeHidden();
+    await trigger.click();
+    const chooser = page.waitForEvent("filechooser");
+    await markdown.click();
+    await (
+      await chooser
+    ).setFiles({
+      name: "import.md",
+      mimeType: "text/markdown",
+      buffer: Buffer.from("# Imported with the dropdown"),
+    });
+    await expect(page.locator("#note-content")).toHaveValue(
+      "# Imported with the dropdown",
+    );
+  });
+}
+
 test("keeps Markdown overflow local and account and import actions usable on mobile", async ({
   page,
   context,
@@ -472,7 +542,7 @@ test("keeps Markdown overflow local and account and import actions usable on mob
   ).toBeVisible();
   await page.keyboard.press("Escape");
   await page.keyboard.press("Escape");
-  await button(page, "Import md").click();
+  await button(page, "Import").click();
   await button(page, "Bulk import").click();
   const bulk = page.getByRole("dialog", { name: "Bulk Markdown import" });
   await expect(bulk).toBeVisible();

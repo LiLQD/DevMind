@@ -201,10 +201,37 @@
   width: min(260px, calc(100vw - 2rem));
 }
 .import-disclosure > .workspace-popover {
-  position: static;
-  min-width: 0;
-  margin-bottom: 0.4rem;
-  box-shadow: none;
+  top: calc(100% + 0.25rem);
+  inset-inline-start: 0;
+  width: 100%;
+  min-width: 180px;
+}
+.import-disclosure .workspace-popover > button {
+  display: flex;
+  align-items: center;
+  gap: 0.65rem;
+  font-size: 0.86rem;
+  font-weight: 450;
+}
+.import-disclosure .workspace-popover > button > svg {
+  flex: none;
+  width: 17px;
+  height: 17px;
+}
+.import-chevron {
+  display: flex;
+  margin-inline-start: auto;
+  color: var(--text-muted);
+}
+.import-disclosure > .disclosure-trigger[aria-expanded="true"] {
+  background: var(--item-hover);
+}
+.import-disclosure button:focus:not(:focus-visible) {
+  outline: none;
+}
+.import-disclosure button:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: -2px;
 }
 .note-more > .workspace-popover {
   top: calc(100% + 0.35rem);
@@ -463,6 +490,7 @@
       .workspace-brand > svg,
       .nav-label,
       .nav-count,
+      .import-chevron,
       .nav-collections-heading,
       .navigation-scroll > div:not(.import-disclosure),
       .account-name,
