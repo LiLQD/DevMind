@@ -3,6 +3,7 @@ import FavoriteButton, {
 } from "../features/favorites/FavoriteButton";
 import { useId } from "react";
 import type { Note } from "../types";
+import { collectionName } from "../features/workspace/NoteDetails";
 
 type NoteItemProps = {
   note: Note;
@@ -81,6 +82,7 @@ export default function NoteItem({
     <div className={`note-item ${isActive ? "active" : ""}`}>
       <button
         className="note-open"
+        data-note-id={note._id}
         type="button"
         aria-current={isActive && !auxiliary ? "true" : undefined}
         aria-label={auxiliary ? `Open favorite: ${note.title}` : note.title}
@@ -100,6 +102,9 @@ export default function NoteItem({
           ))}
         <span className="note-item-bottom" id={metadataId}>
           <time dateTime={date}>{formatDate(date)}</time>
+          <span className="note-row-collection" title={collectionName(note)}>
+            {collectionName(note)}
+          </span>
           {note.embeddingStatus === "failed" && (
             <span>Saved without embedding</span>
           )}

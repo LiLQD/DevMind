@@ -195,6 +195,336 @@ const button = (page: Page, name: string) =>
 const openNote = (page: Page) => button(page, seed[0].title).click();
 const captureDir = process.env.DEVMIND_WORKSPACE_SCREENSHOTS;
 
+test("resizes panels with pointer and keyboard, persists preferences and clamps narrow layouts", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 940 });
+  const requests = await mockWorkspace(page);
+  await openNote(page);
+  const sidebar = page.getByRole("separator", { name: "Resize sidebar" });
+  const list = page.getByRole("separator", { name: "Resize note list" });
+  const drag = async (handle: typeof sidebar, delta: number) => {
+    const box = await handle.boundingBox();
+    if (!box) throw new Error("Resize handle must be visible");
+    await page.mouse.move(box.x + box.width / 2, box.y + 200);
+    await page.mouse.down();
+    await page.mouse.move(box.x + box.width / 2 + delta, box.y + 200, {
+      steps: 5,
+    });
+    await page.mouse.up();
+  };
+  const fetched = requests.length;
+  await drag(sidebar, 40);
+  await expect(sidebar).toHaveAttribute("aria-valuenow", "264");
+  await drag(list, 64);
+  await expect(list).toHaveAttribute("aria-valuenow", "352");
+  await list.press("End");
+  await expect(list).toHaveAttribute("aria-valuenow", "480");
+  await list.press("Home");
+  await expect(list).toHaveAttribute("aria-valuenow", "240");
+  await list.press("Shift+ArrowRight");
+  await expect(list).toHaveAttribute("aria-valuenow", "272");
+  expect(requests.length).toBe(fetched);
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        JSON.parse(localStorage.getItem("devmind-workspace-widths") ?? "null"),
+      ),
+    )
+    .toEqual({ navigation: 264, browse: 272 });
+  await button(page, "Collapse navigation").click();
+  await page.reload();
+  await expect(button(page, "Show navigation")).toBeVisible();
+  await button(page, "Show navigation").click();
+  await expect(sidebar).toHaveAttribute("aria-valuenow", "264");
+  await expect(list).toHaveAttribute("aria-valuenow", "272");
+  await button(page, "Focus mode").click();
+  await expect(sidebar).toBeHidden();
+  await page.keyboard.press("Escape");
+  await expect(sidebar).toHaveAttribute("aria-valuenow", "264");
+  for (const width of [1024, 801, 768, 390, 320, 1440]) {
+    await page.setViewportSize({ width, height: 940 });
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBeLessThanOrEqual(width);
+    if (width <= 800) await expect(sidebar).toBeHidden();
+  }
+});
+
+test("navigates note rows without fetching until activation and reopens global search with a shortcut", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 940 });
+  const requests = await mockWorkspace(page);
+  const list = page.getByRole("region", { name: "Note list", exact: true });
+  await list.focus();
+  await list.press("ArrowDown");
+  await expect(button(page, seed[0].title)).toBeFocused();
+  await page.keyboard.press("ArrowDown");
+  await expect(button(page, seed[1].title)).toBeFocused();
+  await page.keyboard.press("ArrowUp");
+  await expect(button(page, seed[0].title)).toBeFocused();
+  expect(
+    requests.filter((request) => request === "GET /api/notes/main"),
+  ).toHaveLength(0);
+  await page.keyboard.press("Enter");
+  await expect(
+    page.getByRole("heading", { name: seed[0].title }),
+  ).toBeVisible();
+  await expect(button(page, seed[0].title)).toHaveAttribute(
+    "aria-current",
+    "true",
+  );
+  await button(page, "Collapse note list").click();
+  await button(page, "Focus mode").click();
+  await page.keyboard.press("Control+k");
+  const search = page.getByRole("textbox", { name: "Search notes" });
+  await expect(search).toBeFocused();
+  await search.fill("distributed cache");
+  expect(
+    requests.filter((request) => request === "POST /api/notes/search"),
+  ).toHaveLength(0);
+  await search.press("Enter");
+  await expect(
+    page.getByRole("heading", { name: "Search results", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText("All notes · “distributed cache”")).toBeVisible();
+  expect(
+    requests.filter((request) => request === "POST /api/notes/search"),
+  ).toHaveLength(1);
+  await button(page, "Back to Notes").click();
+  await page.getByRole("region", { name: "Note list", exact: true }).focus();
+  await page.keyboard.press("Alt+Shift+n");
+  await expect(page.locator("#note-title")).toBeFocused();
+  await page.locator("#note-content").fill("Keep this unsaved draft");
+  await page.locator("#note-content").press("Alt+Shift+n");
+  await expect(page.getByRole("dialog")).toHaveCount(0);
+  await expect(page.locator("#note-content")).toHaveValue(
+    "Keep this unsaved draft",
+  );
+  await page.keyboard.press("Meta+k");
+  await expect(search).toBeFocused();
+  await expect(page.locator("#note-content")).toHaveValue(
+    "Keep this unsaved draft",
+  );
+});
+
+test("keeps explicit search loading, error and empty states without searching on input", async ({
+  page,
+}) => {
+  const requests = await mockWorkspace(page);
+  const release = Promise.withResolvers<void>();
+  let fail = true;
+  await page.route("**/api/notes/search", async (route) => {
+    await release.promise;
+    return fail
+      ? route.fulfill({
+          status: 503,
+          json: { message: "Semantic search unavailable" },
+        })
+      : route.fulfill({ json: { results: [] } });
+  });
+  const search = page.getByRole("textbox", { name: "Search notes" });
+  await search.fill("missing note");
+  expect(
+    requests.filter((request) => request === "POST /api/notes/search"),
+  ).toHaveLength(0);
+  await search.press("Enter");
+  await expect(button(page, "Searching…")).toBeDisabled();
+  release.resolve();
+  await expect(
+    page.getByText("Semantic search temporarily unavailable."),
+  ).toBeVisible();
+  await expect(button(page, seed[0].title)).toBeVisible();
+  fail = false;
+  await search.press("Enter");
+  await expect(
+    page.getByRole("heading", { name: "Search results", exact: true }),
+  ).toBeVisible();
+  await expect(page.getByText("No notes matched your search.")).toBeVisible();
+  await expect(button(page, "Back to Notes")).toBeVisible();
+});
+
+test("ignores other accounts' reading preferences and forgets a deleted last note", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 940 });
+  await page.addInitScript(() => {
+    localStorage.setItem("devmind-last-note:another-account", "api");
+    localStorage.setItem(
+      "devmind-workspace-widths",
+      JSON.stringify({ navigation: 99999, browse: -20 }),
+    );
+  });
+  const requests = await mockWorkspace(page);
+  await expect(
+    page.getByRole("heading", { name: "Choose a note" }),
+  ).toBeVisible();
+  expect(requests.includes("GET /api/notes/api")).toBe(false);
+  await expect(
+    page.getByRole("separator", { name: "Resize sidebar" }),
+  ).toHaveAttribute("aria-valuenow", "320");
+  await expect(
+    page.getByRole("separator", { name: "Resize note list" }),
+  ).toHaveAttribute("aria-valuenow", "240");
+  await openNote(page);
+  await button(page, "More note actions").click();
+  await button(page, "Delete note").click();
+  await page
+    .getByRole("dialog")
+    .getByRole("button", { name: "Delete note" })
+    .click();
+  await expect
+    .poll(() =>
+      page.evaluate(() =>
+        localStorage.getItem("devmind-last-note:workspace-user"),
+      ),
+    )
+    .toBeNull();
+});
+
+test("restores the account's last note, respects an explicit URL, and keeps mobile browsing first", async ({
+  page,
+}) => {
+  await page.setViewportSize({ width: 1440, height: 940 });
+  await mockWorkspace(page);
+  await openNote(page);
+  await expect(
+    page.getByRole("heading", { name: seed[0].title }),
+  ).toBeVisible();
+  await page.reload();
+  await expect(
+    page.getByRole("heading", { name: seed[0].title }),
+  ).toBeVisible();
+  await page.goto("/?note=api");
+  await expect(
+    page.getByRole("heading", { name: seed[1].title }),
+  ).toBeVisible();
+  await page.setViewportSize({ width: 390, height: 844 });
+  await page.goto("/");
+  await expect(button(page, seed[0].title)).toBeVisible();
+  await expect(page.getByRole("heading", { name: seed[1].title })).toHaveCount(
+    0,
+  );
+  await page.goto("/?note=main");
+  await expect(
+    page.getByRole("heading", { name: seed[0].title }),
+  ).toBeVisible();
+});
+
+test("global results stay distinct from Favorites and collections without changing request scope", async ({
+  page,
+}) => {
+  await mockWorkspace(page);
+  await button(page, "Favorites").click();
+  const search = page.getByRole("textbox", { name: "Search notes" });
+  await expect(search).toHaveAttribute("placeholder", "Search all notes…");
+  const bodies: unknown[] = [];
+  await page.route("**/api/notes/search", (route) => {
+    bodies.push(route.request().postDataJSON());
+    return route.fulfill({ json: { results: [seed[1]] } });
+  });
+  await search.fill("REST API");
+  await search.press("Enter");
+  await expect(
+    page.getByRole("heading", { name: "Search results", exact: true }),
+  ).toBeVisible();
+  await button(page, "Back to Favorites").click();
+  await expect(page.getByText("No favorites yet.")).toBeVisible();
+  await page
+    .getByRole("navigation", { name: "Notes and collections" })
+    .getByRole("button", { name: /^Backend/ })
+    .click();
+  await expect(
+    page.getByRole("heading", { name: "Backend", exact: true }),
+  ).toBeVisible();
+  await search.fill("global API");
+  await search.press("Enter");
+  await expect(button(page, "Back to Backend")).toBeVisible();
+  expect(bodies).toEqual([
+    { query: "REST API", mode: "semantic" },
+    { query: "global API", mode: "semantic" },
+  ]);
+});
+
+for (const theme of ["light", "dark"]) {
+  test(`reading typography, metadata and indexing states stay usable in ${theme} mode`, async ({
+    page,
+  }) => {
+    await page.setViewportSize({ width: 1440, height: 940 });
+    await page.addInitScript(
+      (value) => localStorage.setItem("devmind-theme", value),
+      theme,
+    );
+    await mockWorkspace(page);
+    const title = "Long developer note title ".repeat(8);
+    const markdown = `${source}\n\n${"https://example.com/" + "long-path/".repeat(50)}`;
+    for (const state of ["pending", "success", "failed"] as const) {
+      await page.route("**/api/notes/main", (route) =>
+        route.fulfill({
+          json: {
+            ...seed[0],
+            title,
+            content: markdown,
+            embeddingStatus: state,
+          },
+        }),
+      );
+      await openNote(page);
+      const indicator = page.locator(".indexing-indicator");
+      await expect(indicator).toHaveText(
+        state === "pending"
+          ? "Indexing pending"
+          : state === "failed"
+            ? "Indexing failed"
+            : "Indexed",
+      );
+      await expect(indicator).toBeVisible();
+      expect(
+        await indicator.evaluate((node) =>
+          Boolean(node.closest(".note-meta-line")),
+        ),
+      ).toBe(true);
+    }
+    await expect(page.locator(".note-title")).toHaveCSS("font-size", "31.68px");
+    const readerFont = await page
+      .locator(".markdown-body")
+      .evaluate((node) => getComputedStyle(node).fontFamily);
+    expect(readerFont).not.toMatch(/Georgia|Times/);
+    await expect(page.locator(".markdown-body")).toHaveCSS("font-size", "16px");
+    const noteRow = page
+      .locator(".notes-list .note-item")
+      .filter({ has: button(page, seed[0].title) });
+    await expect(noteRow.locator(".note-row-title")).toHaveCSS(
+      "-webkit-line-clamp",
+      "2",
+    );
+    await expect(noteRow.locator(".note-row-excerpt")).toHaveCSS(
+      "-webkit-line-clamp",
+      "1",
+    );
+    await expect(noteRow.locator(".note-row-collection")).toHaveText(
+      "System Design",
+    );
+    for (const width of [1440, 1024, 801, 768, 390, 320]) {
+      await page.setViewportSize({ width, height: 940 });
+      expect(
+        await page.evaluate(() => document.documentElement.scrollWidth),
+      ).toBeLessThanOrEqual(width);
+      await expect(button(page, "Edit")).toBeInViewport();
+      await expect(button(page, "Focus mode")).toBeInViewport();
+    }
+    await button(page, "Edit").click();
+    await button(page, "Preview").click();
+    await expect(
+      page.locator(".markdown-editor-preview .markdown-body"),
+    ).toHaveCSS("font-family", readerFont);
+    expect(
+      await page.evaluate(() => document.documentElement.scrollWidth),
+    ).toBeLessThanOrEqual(320);
+  });
+}
+
 test("switches collections from memory during refresh and updates membership after a move", async ({
   page,
 }) => {
@@ -680,6 +1010,7 @@ if (captureDir) {
           });
         await expect(page.locator("html")).toHaveAttribute("data-theme", theme);
         await openNote(page);
+        await capture("reader");
         if (width === 390) await button(page, "Show navigation").click();
         await button(page, "Account menu").click();
         await button(page, "Appearance").click();
@@ -706,11 +1037,12 @@ if (captureDir) {
         await mockWorkspace(emptyPage);
         // At phone widths browsing is intentionally the first view.
         if (width === 1440) {
+          // A second tab restores the account's last opened note.
           await expect(
-            emptyPage.getByRole("heading", { name: "Choose a note" }),
+            emptyPage.getByRole("heading", { name: seed[0].title }),
           ).toBeVisible();
           await emptyPage.screenshot({
-            path: join(captureDir, `workspace-${width}-${theme}-empty.png`),
+            path: join(captureDir, `workspace-${width}-${theme}-restored.png`),
             animations: "disabled",
           });
         } else {
@@ -734,7 +1066,9 @@ test("stars stay synchronized and ordered, survive reload, and leave an unstarre
   const recent = page.getByRole("region", { name: "Recent favorites" });
   await button(page, "Favorites").click();
   await expect(page.getByText("No favorites yet.")).toBeVisible();
-  await expect(page.getByText("Search covers all your notes.")).toBeVisible();
+  await expect(
+    page.getByRole("textbox", { name: "Search notes" }),
+  ).toHaveAttribute("placeholder", "Search all notes…");
   await button(page, "Browse notes").click();
   await openNote(page);
   const reader = page.getByRole("region", { name: "Note detail" });

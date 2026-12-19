@@ -78,7 +78,11 @@ export default function NoteDetails({
           <ul>
             {related.map((item) => (
               <li key={item._id}>
-                <button type="button" onClick={() => onView(item._id)}>
+                <button
+                  type="button"
+                  aria-label={`Related note: ${item.title}`}
+                  onClick={() => onView(item._id)}
+                >
                   <span aria-hidden="true">▤</span> {item.title}
                 </button>
               </li>
