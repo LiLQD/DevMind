@@ -692,7 +692,7 @@ async function createIndexedNote(auth, content) {
   stored.embedding = await generateEmbedding(content);
   stored.embeddingStatus = "success";
   delete stored.embeddingJob;
-  return Note.fromSnapshot(stored).toObject();
+  return JSON.parse(JSON.stringify(Note.fromSnapshot(stored)));
 }
 
 test("rejects duplicate tag names and scopes deletion to the owner", async () => {
@@ -1120,9 +1120,15 @@ for (const [plan, allowance] of [
         currentPeriodEnd: new Date("2027-02-01T00:00:00.000Z"),
       });
     }
-    await createNote(auth);
-    const previousMonth = usageRecords[0];
-    previousMonth.semanticSearchRequests = allowance - 1;
+    await createIndexedNote(auth, "Original content");
+    // Existing usage is an explicit fixture now that saves do not call Gemini.
+    const previousMonth = {
+      accountId,
+      monthStart: new Date("2026-12-01T00:00:00.000Z"),
+      semanticSearchRequests: allowance - 1,
+      noteEmbeddingRequests: 1,
+    };
+    usageRecords.push(previousMonth);
 
     const search = (mode) =>
       request(app)
