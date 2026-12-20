@@ -44,6 +44,7 @@ test("loads required settings and development defaults", (t) => {
   assert.deepEqual(readEnv(t, required), {
     ...required,
     PORT: 8080,
+    EMBEDDING_WORKER_ENABLED: true,
     NODE_ENV: "development",
     MOCK_BILLING_ENABLED: false,
     GEMINI_SUGGESTION_MODEL: "gemini-3.1-flash-lite",
@@ -123,5 +124,13 @@ test("allows configured suggestion settings and rejects an invalid deadline", (t
   assert.match(
     result.stderr,
     /GEMINI_SUGGESTION_TIMEOUT_MS must be an integer/,
+  );
+});
+
+test("worker can be paused without changing other environment settings", (t) => {
+  assert.equal(
+    readEnv(t, { ...required, EMBEDDING_WORKER_ENABLED: "false" })
+      .EMBEDDING_WORKER_ENABLED,
+    false,
   );
 });

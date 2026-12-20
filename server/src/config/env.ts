@@ -38,6 +38,7 @@ if (
 
 export const env = {
   PORT: process.env.PORT || 8080,
+  EMBEDDING_WORKER_ENABLED: process.env.EMBEDDING_WORKER_ENABLED !== "false",
   NODE_ENV: nodeEnv,
   MOCK_BILLING_ENABLED:
     (process.env.NODE_ENV === "development" &&

@@ -18,11 +18,10 @@ mock.module("../src/config/env.ts", {
   exports: { env: { GEMINI_API_KEY: "test-key" } },
 });
 
-const { cosineSimilarity, generateEmbedding, generateQueryEmbedding } =
+const { cosineSimilarity, generateQueryEmbedding } =
   await import("../src/services/embedding.service.ts");
 
 for (const [generate, taskType] of [
-  [generateEmbedding, "RETRIEVAL_DOCUMENT"],
   [generateQueryEmbedding, "RETRIEVAL_QUERY"],
 ]) {
   test(`${taskType} requests a 768-dimensional embedding and returns the first vector`, async (t) => {
@@ -72,4 +71,32 @@ test("cosine similarity returns zero for missing, mismatched, or zero vectors", 
   assert.equal(cosineSimilarity([1], undefined), 0);
   assert.equal(cosineSimilarity([1], [1, 0]), 0);
   assert.equal(cosineSimilarity([0], [1]), 0);
+});
+
+test("worker document calls use cancellation, one SDK attempt, and validate vectors", async (t) => {
+  const { generateWorkerEmbedding } =
+    await import("../src/services/embedding.service.ts");
+  const signal = new AbortController().signal;
+  const vector = Array(768).fill(0.5);
+  const call = t.mock.method(models, "embedContent", async () => ({
+    embeddings: [{ values: vector }],
+  }));
+  assert.deepEqual(await generateWorkerEmbedding("worker", signal), vector);
+  assert.equal(call.mock.calls[0].arguments[0].config.abortSignal, signal);
+  assert.deepEqual(call.mock.calls[0].arguments[0].config.httpOptions, {
+    retryOptions: { attempts: 1 },
+  });
+  for (const values of [undefined, [], [1, 0], Array(768).fill(NaN)]) {
+    call.mock.mockImplementation(async () => ({ embeddings: [{ values }] }));
+    await assert.rejects(
+      generateWorkerEmbedding("worker", signal),
+      /Invalid document embedding/,
+    );
+  }
+  call.mock.mockImplementation(async () => {
+    throw Object.assign(new Error("rate limited"), { status: 429 });
+  });
+  await assert.rejects(generateWorkerEmbedding("worker", signal), {
+    status: 429,
+  });
 });

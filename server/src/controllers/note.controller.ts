@@ -4,9 +4,9 @@ import type { Types } from "mongoose";
 import Tag from "../models/Tag.ts";
 import Note from "../models/Note.ts";
 import {
-  embedNewNote,
-  embedNoteRevision,
-} from "../services/note-embedding.service.ts";
+  newEmbeddingJob,
+  wakeEmbeddingWorker,
+} from "../services/embedding-scheduler.ts";
 import {
   invalidNoteCollections,
   noteMetadataPopulation,
@@ -97,20 +97,16 @@ export const createNote: RequestHandler<
       content,
       userId,
       embeddingStatus: "pending",
+      embeddingJob: newEmbeddingJob(),
       tags: await resolveTagIds(tags, userId),
       collections: collections ?? [],
     });
 
     await note.save();
 
-    const current = await embedNewNote(note);
-    if (current) {
-      return res
-        .status(201)
-        .json(await current.populate(noteMetadataPopulation(userId)));
-    }
+    wakeEmbeddingWorker();
 
-    // A concurrent delete does not undo the committed create.
+    // Return the committed snapshot without waiting for the embedding worker.
     const { contentRevision: _contentRevision, ...snapshot } = (
       await note.populate(noteMetadataPopulation(userId))
     ).toObject();
@@ -323,13 +319,18 @@ export const updateNote: RequestHandler<NoteParams, unknown, NoteBody> = async (
         const changed = await Note.findOneAndUpdate(
           { ...filter, content: { $ne: content } },
           {
-            $set: { ...metadata, content, embeddingStatus: "pending" },
+            $set: {
+              ...metadata,
+              content,
+              embeddingStatus: "pending",
+              embeddingJob: newEmbeddingJob(),
+            },
             $inc: { contentRevision: 1 },
           },
           options,
         ).select("content userId +contentRevision");
         if (changed) {
-          await embedNoteRevision(changed);
+          wakeEmbeddingWorker();
           break;
         }
 

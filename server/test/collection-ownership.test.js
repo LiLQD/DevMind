@@ -150,6 +150,16 @@ test(
       .send({ ...payload, collections: ownedIds })
       .expect(201);
     const notePath = `${notesPath}/${created._id}`;
+    // This suite exercises metadata on indexed notes; worker lifecycle has its own
+    // real-MongoDB regression suite. HTTP creation now returns pending.
+    await Note.updateOne(
+      { _id: created._id },
+      {
+        $set: { embeddingStatus: "success", embedding: [1, 0] },
+        $unset: { embeddingJob: 1 },
+      },
+      { timestamps: false },
+    );
 
     await t.test(
       "preserves valid owned order, omitted updates, and explicit clearing",

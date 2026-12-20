@@ -212,3 +212,83 @@ The Azure deployment and acceptance record is in
 checks from the owner's normal-browser GitHub OAuth verification. This record
 is historical evidence, not a request to repeat production tests during routine
 releases. Keep temporary test data separate from real owner accounts and sessions.
+
+## Background embedding worker
+
+The API process runs one embedding call at a time using jobs embedded in note
+documents. Note persistence and scheduling are one MongoDB write; no Redis queue,
+separate worker container, change stream, heartbeat or new service is required.
+The existing 0.5 CPU / 192 MiB container and 96 MiB heap limits remain unchanged.
+
+- Each content revision resets the job to `pending`, attempt zero, available now.
+  Metadata-only or identical-content edits leave work unchanged. Rapid edits
+  coalesce; intermediate revisions need not be sent to Gemini.
+- Atomic claiming reserves an attempt and sets a random lease token and a
+  60-second availability deadline. Completion requires the same note, account,
+  revision, token and an unexpired lease. Background writes never change note
+  timestamps. Deleted notes cannot be recreated by completion.
+- Gemini calls have a 20-second abort deadline, with SDK retries disabled.
+  Transient errors retry up to five total provider attempts per revision, using
+  5/10/20/40-second delays plus up to 20% jitter. Google `RetryInfo` delays are
+  honored when supplied by the SDK. Permanent HTTP errors fail promptly.
+  Provider failures also briefly pause the local worker to avoid hammering an
+  unavailable provider across many notes.
+- Queued, claimed and retrying work all retains public status `pending`.
+  Successful jobs become `success`; exhausted/permanent failures become `failed`.
+  A content edit schedules a fresh attempt budget. Existing vectors remain
+  ineligible for semantic search while status is pending or failed.
+- SIGTERM/SIGINT stops claiming, drains for up to three seconds, then cancels
+  outstanding provider work and attempts to release its lease. The existing
+  ten-second process shutdown deadline remains. If release fails or the process
+  crashes, the lease expires and work is recovered. Expired final attempts are
+  finalized without another provider call.
+- Delivery is at least once. A crash after a provider response but before a
+  confirmed database completion may repeat the provider call. Fencing prevents
+  stale state writes, but cannot guarantee exactly-once provider billing. Usage
+  metering is best effort per attempted provider call, including retries.
+
+An indexed look-ahead selects the earliest scheduled job. Empty-queue polling
+backs off from approximately two to sixty seconds with jitter, using one indexed
+read per idle tick. Local writes coalesce wake-up hints. Scheduled retries and
+lease expirations cap the next delay, so a short retry is not extended by idle
+backoff. There is no in-memory queue of note contents or unbounded batch fetch.
+Other processes' newly queued work can wait up to sixty seconds for discovery.
+MongoDB outages back off; durable jobs remain for recovery.
+
+### Release and recovery
+
+`EMBEDDING_WORKER_ENABLED=false` disables processing while HTTP writes continue
+persisting durable jobs. Unset or `true` enables the worker. This is an operational
+pause switch, not a return to synchronous Gemini calls. When multiple API
+processes run, concurrency is one per process; atomic leases coordinate ownership.
+
+The additive `scheduled_embeddings` partial index covers
+`embeddingJob.availableAt, _id` only for explicitly scheduled pending jobs.
+No TTL index is used: expiration must never delete a note. Normal model
+initialization awaits indexes before starting the worker. Environments with
+`autoIndex` disabled must provision this index during an approved release before
+processing starts. Inspect only index metadata and approved synthetic fixtures;
+do not use production credentials for tests.
+
+Existing successful embeddings are preserved. Historical pending/failed notes
+without job metadata are not automatically scheduled. No production migration
+or backfill is included in the PR. Any historical recovery requires separate
+approval because it writes data and can incur provider usage.
+
+Prefer pausing the worker on the new release for an operational rollback: jobs
+and notes remain durable and resumable. Do not blindly restore a pre-worker image
+while private job metadata exists. Older schemas do not know its projection rules,
+and older synchronous writers do not maintain the new job state. An old-image
+rollback requires a reviewed compatibility release, or separately approved
+quiescing/export/removal of job metadata after stopping all workers. Preserve
+note content, revisions, vectors and existing application secrets. Mixed old/new
+writers are not a supported rolling-release mode.
+
+### Verification
+
+The existing Node/Supertest suite verifies immediate persistence, coalescing,
+competing claims, lease recovery, retry limits, database/provider failures,
+deletion, account isolation and response privacy. Socket-free scheduler tests
+verify adaptive polling, due retries, provider cooldown and graceful shutdown.
+CI reruns the focused embedding suites with disposable MongoDB under the actual
+production CPU/memory/heap limits. No real Gemini calls are made by these tests.
