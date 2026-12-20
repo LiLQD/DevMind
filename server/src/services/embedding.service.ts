@@ -18,23 +18,26 @@ export function cosineSimilarity(
   return dotProduct / (magA * magB);
 }
 
-export async function generateEmbedding(
+// Worker retries are durable; disable SDK retries to avoid multiplying attempts.
+export async function generateWorkerEmbedding(
   text: string,
-): Promise<number[] | null> {
-  try {
-    const response = await genAI.models.embedContent({
-      model: "gemini-embedding-001",
-      contents: text,
-      config: {
-        taskType: "RETRIEVAL_DOCUMENT",
-        outputDimensionality: 768,
-      },
-    });
-    return response.embeddings?.[0]?.values || null;
-  } catch (error) {
-    console.error("Embedding generation failed:", error);
-    return null;
+  signal: AbortSignal,
+): Promise<number[]> {
+  const response = await genAI.models.embedContent({
+    model: "gemini-embedding-001",
+    contents: text,
+    config: {
+      taskType: "RETRIEVAL_DOCUMENT",
+      outputDimensionality: 768,
+      abortSignal: signal,
+      httpOptions: { retryOptions: { attempts: 1 } },
+    },
+  });
+  const vector = response.embeddings?.[0]?.values;
+  if (!vector || vector.length !== 768 || !vector.every(Number.isFinite)) {
+    throw new Error("Invalid document embedding response");
   }
+  return vector;
 }
 
 export async function generateQueryEmbedding(

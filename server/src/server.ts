@@ -3,7 +3,11 @@ import { env } from "./config/env.ts";
 import app from "./app.ts";
 import mongoose from "mongoose";
 import redis from "./config/redis.ts";
+import Note from "./models/Note.ts";
 
+import { startEmbeddingWorker } from "./services/embedding-worker.ts";
+
+let worker: ReturnType<typeof startEmbeddingWorker> | undefined;
 let httpServer: Server | undefined;
 let shuttingDown = false;
 
@@ -19,12 +23,14 @@ const shutdown = async (signal: "SIGTERM" | "SIGINT") => {
   forceExit.unref();
 
   try {
+    const workerStopped = worker?.stop();
     const server = httpServer;
     if (server) {
       await new Promise<void>((resolve, reject) => {
         server.close((error) => (error ? reject(error) : resolve()));
       });
     }
+    await workerStopped;
     await mongoose.connection.close();
     await redis.quit();
     clearTimeout(forceExit);
@@ -44,8 +50,12 @@ console.log("PORT:", env.PORT);
 
 mongoose
   .connect(env.MONGODB_URI)
-  .then(() => {
+  .then(async () => {
     console.log("MongoDB connected");
+    if (shuttingDown) return;
+    await Note.init();
+    if (shuttingDown) return;
+    if (env.EMBEDDING_WORKER_ENABLED) worker = startEmbeddingWorker();
     // Node's listen overload accepts numeric strings at runtime.
     httpServer = app.listen(env.PORT as number, "0.0.0.0", () => {
       console.log(`Backend chạy tại http://localhost:${env.PORT}`);

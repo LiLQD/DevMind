@@ -2,7 +2,10 @@ import { createHash } from "node:crypto";
 import type { RequestHandler } from "express";
 import type { Types } from "mongoose";
 import Note from "../models/Note.ts";
-import { embedNewNote } from "../services/note-embedding.service.ts";
+import {
+  newEmbeddingJob,
+  wakeEmbeddingWorker,
+} from "../services/embedding-scheduler.ts";
 import { getAccountSubscription } from "../services/subscription.service.ts";
 
 const maxNotes = 5;
@@ -50,6 +53,7 @@ async function importItem(
     content,
     importKey: key,
     importFingerprint,
+    embeddingJob: newEmbeddingJob(),
   });
   try {
     await note.save();
@@ -72,18 +76,8 @@ async function importItem(
     return savedResult(existing);
   }
 
-  try {
-    const current = await embedNewNote(note);
-    return savedResult(current ?? note);
-  } catch (error) {
-    // The note insert succeeded. A retry must preserve it and avoid another Gemini attempt.
-    console.error(
-      "Could not store the imported note embedding:",
-      note._id.toString(),
-      error,
-    );
-    return { ...savedResult(note), embeddingStatus: "pending" };
-  }
+  wakeEmbeddingWorker();
+  return savedResult(note);
 }
 
 export const bulkImportNotes: RequestHandler = async (req, res) => {

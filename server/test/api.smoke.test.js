@@ -158,7 +158,11 @@ class Note {
   }
 
   toObject() {
-    const { contentRevision: _contentRevision, ...fields } = this;
+    const {
+      contentRevision: _contentRevision,
+      embeddingJob: _embeddingJob,
+      ...fields
+    } = this;
     return structuredClone(fields);
   }
 
@@ -681,6 +685,16 @@ async function createNote(auth, content = "Original content") {
   return response.body;
 }
 
+// Search tests seed completed vectors explicitly; HTTP note writes only enqueue.
+async function createIndexedNote(auth, content) {
+  const note = await createNote(auth, content);
+  const stored = notes.find((row) => row._id === note._id);
+  stored.embedding = await generateEmbedding(content);
+  stored.embeddingStatus = "success";
+  delete stored.embeddingJob;
+  return JSON.parse(JSON.stringify(Note.fromSnapshot(stored)));
+}
+
 test("rejects duplicate tag names and scopes deletion to the owner", async () => {
   const owner = await register("tag-owner@example.com");
   const other = await register("tag-other@example.com");
@@ -754,26 +768,21 @@ test("rejects duplicate collection names and scopes updates to the owner", async
   assert.equal(updated.body.collection.description, "Updated");
 });
 
-test("regenerates embeddings and saves the updated note when content changes", async () => {
+test("schedules changed content without calling Gemini and hides job metadata", async () => {
   const auth = await register("owner@example.com");
   const note = await createNote(auth);
-  const changes = { title: "Updated title", content: "Updated content" };
-  generateEmbedding.mock.resetCalls();
-  generateEmbedding.mock.mockImplementation(async () => [0, 1]);
-
-  const response = await updateNote(auth, note._id, changes).expect(200);
-
-  assert.deepEqual(
-    generateEmbedding.mock.calls.map(({ arguments: args }) => args),
-    [[changes.content]],
-  );
-  assert.deepEqual(response.body, {
-    ...note,
-    ...changes,
-    embeddingStatus: "success",
-    embedding: [0, 1],
-  });
-  assert.deepEqual(await listNotes(auth), [listRepresentation(response.body)]);
+  const stored = notes.find((row) => row._id === note._id);
+  assert.equal(stored.embeddingJob.attempts, 0);
+  assert.equal(Object.hasOwn(note, "embeddingJob"), false);
+  const response = await updateNote(auth, note._id, {
+    content: "Changed",
+  }).expect(200);
+  assert.equal(response.body.embeddingStatus, "pending");
+  assert.equal(response.body.content, "Changed");
+  assert.equal(Object.hasOwn(response.body, "embeddingJob"), false);
+  assert.equal(stored.contentRevision, 2);
+  assert.equal(stored.embeddingJob.attempts, 0);
+  assert.equal(generateEmbedding.mock.callCount(), 0);
 });
 
 test("saves metadata without regenerating embeddings for omitted or identical content", async () => {
@@ -815,7 +824,7 @@ test("rejects updates to another account's note and to a missing note", async ()
   assert.deepEqual(await listNotes(owner), [listRepresentation(note)]);
 });
 
-test("creates and saves a failed note when the embedding service returns null", async () => {
+test("creates a pending note without depending on the embedding provider", async () => {
   const auth = await register("owner@example.com");
   generateEmbedding.mock.mockImplementation(async () => null);
 
@@ -823,14 +832,14 @@ test("creates and saves a failed note when the embedding service returns null", 
 
   assert.equal(note.title, "Original title");
   assert.equal(note.content, "Original content");
-  assert.equal(note.embeddingStatus, "failed");
+  assert.equal(note.embeddingStatus, "pending");
   assert.deepEqual(await listNotes(auth), [listRepresentation(note)]);
 });
 
-test("saves a failed content update and excludes its retained vector from search", async () => {
+test("saves pending content and excludes its retained vector from semantic search", async () => {
   const auth = await register("owner@example.com");
-  const note = await createNote(auth, "Searchable original");
-  const control = await createNote(auth, "Searchable control");
+  const note = await createIndexedNote(auth, "Searchable original");
+  const control = await createIndexedNote(auth, "Searchable control");
   generateEmbedding.mock.mockImplementation(async () => null);
 
   const failed = await updateNote(auth, note._id, {
@@ -839,7 +848,7 @@ test("saves a failed content update and excludes its retained vector from search
   assert.deepEqual(failed.body, {
     ...note,
     content: "Searchable update",
-    embeddingStatus: "failed",
+    embeddingStatus: "pending",
   });
   assert.deepEqual(
     (await listNotes(auth)).find(({ _id }) => _id === note._id),
@@ -858,7 +867,7 @@ test("saves a failed content update and excludes its retained vector from search
   assert.equal(search.body.noteCount, 1);
 });
 
-test("meters only requests that attempt semantic search or note embedding", async () => {
+test("does not meter queued notes as provider requests", async () => {
   const auth = await register("usage@example.com");
   const note = await createNote(auth);
   await updateNote(auth, note._id, { title: "Metadata update" }).expect(200);
@@ -880,8 +889,6 @@ test("meters only requests that attempt semantic search or note embedding", asyn
   assert.deepEqual(
     usageWrites.mock.calls.map(({ arguments: args }) => args),
     [
-      [filter, { $inc: { noteEmbeddingRequests: 1 } }, { upsert: true }],
-      [filter, { $inc: { noteEmbeddingRequests: 1 } }, { upsert: true }],
       [
         {
           ...filter,
@@ -899,25 +906,20 @@ test("meters only requests that attempt semantic search or note embedding", asyn
     {
       ...filter,
       semanticSearchRequests: 1,
-      noteEmbeddingRequests: 2,
+      noteEmbeddingRequests: 0,
     },
   ]);
   assert.equal(generateQueryEmbedding.mock.callCount(), 1);
 });
 
-test("retries duplicate-key usage writes and preserves note saves when metering fails", async () => {
+test("preserves queued note saves when usage storage is unavailable", async () => {
   const auth = await register("usage-failure@example.com");
-  usageWrites.mock.mockImplementationOnce(async () => {
-    throw Object.assign(new Error("Duplicate usage month"), { code: 11000 });
+  usageWrites.mock.mockImplementation(async () => {
+    throw new Error("Usage unavailable");
   });
-  usageWrites.mock.mockImplementationOnce(async () => {
-    throw new Error("Usage storage unavailable");
-  }, 1);
   const note = await createNote(auth);
-  assert.equal(note.embeddingStatus, "success");
-  assert.equal(usageWrites.mock.callCount(), 2);
-  const [filter, update] = usageWrites.mock.calls[0].arguments;
-  assert.deepEqual(usageWrites.mock.calls[1].arguments, [filter, update]);
+  assert.equal(note.embeddingStatus, "pending");
+  assert.equal(usageWrites.mock.callCount(), 0);
 });
 
 test("exact search matches literal punctuation across the owner's notes without embeddings", async () => {
@@ -926,7 +928,7 @@ test("exact search matches literal punctuation across the owner's notes without 
   const error = "TypeError: x[0].call()";
   generateEmbedding.mock.mockImplementation(async () => null);
   const matching = await createNote(owner, error);
-  assert.equal(matching.embeddingStatus, "failed");
+  assert.equal(matching.embeddingStatus, "pending");
   await createNote(owner, "TypeError: x0Xcall");
   await createNote(other, error);
 
@@ -957,10 +959,10 @@ test("ranks semantic matches with a keyword bonus and excludes results outside t
   generateEmbedding.mock.mockImplementation(async (content) =>
     vectors.get(content),
   );
-  const closest = await createNote(auth, "Closest by cosine");
-  const keywordMatch = await createNote(auth, "Work on orchids");
-  await createNote(auth, "Outside the margin");
-  await createNote(auth, "Unrelated note");
+  const closest = await createIndexedNote(auth, "Closest by cosine");
+  const keywordMatch = await createIndexedNote(auth, "Work on orchids");
+  await createIndexedNote(auth, "Outside the margin");
+  await createIndexedNote(auth, "Unrelated note");
 
   const { body } = await request(app)
     .post("/api/notes/search")
@@ -983,7 +985,7 @@ test("ranks semantic matches with a keyword bonus and excludes results outside t
   assert.equal(body.threshold, 0.6);
 });
 
-test("saves the updated note when the embedding service rejects", async () => {
+test("returns pending updates without invoking a failing provider", async () => {
   const auth = await register("owner@example.com");
   const note = await createNote(auth);
   generateEmbedding.mock.mockImplementation(async () => {
@@ -996,9 +998,10 @@ test("saves the updated note when the embedding service rejects", async () => {
   assert.deepEqual(failed.body, {
     ...note,
     content: "Updated content",
-    embeddingStatus: "failed",
+    embeddingStatus: "pending",
   });
   assert.deepEqual(await listNotes(auth), [listRepresentation(failed.body)]);
+  assert.equal(generateEmbedding.mock.callCount(), 0);
 });
 
 test("server API smoke flow", async () => {
@@ -1036,7 +1039,7 @@ test("server API smoke flow", async () => {
     .expect(201);
 
   assert.equal(noteResponse.body.title, "Smoke note");
-  assert.equal(noteResponse.body.embeddingStatus, "success");
+  assert.equal(noteResponse.body.embeddingStatus, "pending");
 
   const listResponse = await request(app)
     .get("/api/notes")
@@ -1117,9 +1120,15 @@ for (const [plan, allowance] of [
         currentPeriodEnd: new Date("2027-02-01T00:00:00.000Z"),
       });
     }
-    await createNote(auth);
-    const previousMonth = usageRecords[0];
-    previousMonth.semanticSearchRequests = allowance - 1;
+    await createIndexedNote(auth, "Original content");
+    // Existing usage is an explicit fixture now that saves do not call Gemini.
+    const previousMonth = {
+      accountId,
+      monthStart: new Date("2026-12-01T00:00:00.000Z"),
+      semanticSearchRequests: allowance - 1,
+      noteEmbeddingRequests: 1,
+    };
+    usageRecords.push(previousMonth);
 
     const search = (mode) =>
       request(app)

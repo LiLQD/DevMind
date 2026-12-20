@@ -160,6 +160,22 @@ the appropriate CSRF proof; cookie credentials alone are insufficient. Route
 contracts live in [`server/src/routes`](server/src/routes); provider setup and
 security requirements are in the [authentication guide](deploy/azure/README.md#provider-configuration).
 
+## Background note embeddings
+
+Creating or editing note content persists the note and its MongoDB job atomically,
+then responds without waiting for Gemini. The existing response shape and
+`pending` / `success` / `failed` statuses remain; new content is immediately
+available to exact search and becomes eligible for semantic search after indexing.
+Bulk Markdown imports follow the same lifecycle.
+
+One background worker runs inside the API process. It coalesces edits to the
+latest revision, claims jobs with expiring leases, and retries transient failures
+with bounded exponential backoff. Worker metadata is private. Existing unscheduled
+pending/failed notes are not automatically backfilled.
+
+See [embedding operations](deploy/azure/README.md#background-embedding-worker)
+for limits, recovery, deployment compatibility and the worker-disable switch.
+
 ## Testing
 
 ```sh

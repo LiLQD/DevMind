@@ -178,10 +178,11 @@ test(
           .expect(200);
         assert.deepEqual(retry.results[0], initial.results[0]);
         assert.equal(retry.results[1].status, "saved");
-        assert.equal(retry.results[1].embeddingStatus, "failed");
+        assert.equal(JSON.stringify(retry).includes("embeddingJob"), false);
+        assert.equal(retry.results[1].embeddingStatus, "pending");
         assert.equal(
           (await owner.subscription()).usage.noteEmbeddingRequests,
-          2,
+          0,
         );
         assert.equal(await Note.countDocuments({ userId: owner.accountId }), 2);
         assert.equal(
@@ -207,10 +208,10 @@ test(
         const outcomes = responses.map(({ body }) => body.results[0]);
         assert.ok(outcomes.every((outcome) => outcome.status === "saved"));
         assert.equal(outcomes[0].noteId, outcomes[1].noteId);
-        assert.equal(generateEmbedding.mock.callCount(), before + 1);
+        assert.equal(generateEmbedding.mock.callCount(), before);
         assert.equal(
           (await owner.subscription()).usage.noteEmbeddingRequests,
-          3,
+          0,
         );
 
         const { body: otherResult } = await other

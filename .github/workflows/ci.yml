@@ -62,6 +62,19 @@ jobs:
           AUTH_SESSION_TEST_MONGODB_URI: mongodb://127.0.0.1:${{ job.services.mongodb.ports[27017] }}
         run: pnpm test
 
+      - name: Verify embedding jobs within production resource limits
+        env:
+          COLLECTION_OWNERSHIP_TEST_MONGODB_URI: mongodb://127.0.0.1:${{ job.services.mongodb.ports[27017] }}
+        run: |
+          docker run --rm --network host --cpus 0.5 --memory 192m --memory-swap 192m \
+            --env NODE_OPTIONS=--max-old-space-size=96 \
+            --env CI=true --env COLLECTION_OWNERSHIP_TEST_MONGODB_URI \
+            --volume "$GITHUB_WORKSPACE:/app:ro" --workdir /app/server \
+            node:24-bookworm-slim@sha256:115c0283a4266dd3efe6c0cd3841738842d8fd66fb8b4fd2eebbaee2ff7d27b8 \
+            node --experimental-test-module-mocks --test \
+            test/note-concurrency.test.js test/embedding-worker.test.js \
+            test/embedding-job.test.js test/embedding.service.test.js
+
   build-frontend:
     runs-on: ubuntu-24.04
     services:
