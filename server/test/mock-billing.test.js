@@ -34,7 +34,13 @@ test(
     process.env.GEMINI_API_KEY = "mock-billing-test-key";
 
     mock.module(moduleUrl("config/redis.ts"), {
-      exports: { default: { call: async () => null, on: () => {} } },
+      exports: {
+        default: {
+          call: async () => null,
+          eval: async () => [1, 49, 0],
+          on: () => {},
+        },
+      },
     });
     mock.module("rate-limit-redis", {
       exports: {

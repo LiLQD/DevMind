@@ -16,9 +16,10 @@ or semantic search powered by Google Gemini embeddings.
   optionally request tag/collection suggestions from Gemini.
 - **Account security:** password sign-in, optional email verification, Google
   and GitHub OAuth, with explicit linking for existing accounts.
-- **Usage controls:** Redis-backed rate limits and account-based semantic-search
-  quotas. Bulk Markdown import is available to Pro accounts; optional checkout
-  simulation is for demos and does not process payments.
+- **Usage controls:** Redis-backed IP abuse limits, per-account sliding-window
+  search limits and monthly semantic-search quotas. Bulk Markdown import is
+  available to Pro accounts; optional checkout simulation is for demos and does
+  not process payments.
 
 ## Tech stack
 
