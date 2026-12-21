@@ -292,3 +292,79 @@ deletion, account isolation and response privacy. Socket-free scheduler tests
 verify adaptive polling, due retries, provider cooldown and graceful shutdown.
 CI reruns the focused embedding suites with disposable MongoDB under the actual
 production CPU/memory/heap limits. No real Gemini calls are made by these tests.
+
+## Authenticated search sliding window
+
+`POST /api/notes/search` admits at most 50 requests per authenticated account in
+any rolling hour, shared across exact and semantic modes and across IP addresses.
+The limiter runs after cookie authentication/CSRF checks and before the search
+handler. Account identity comes only from the authenticated session. Admitted
+requests consume a slot even if subsequent validation, monthly quota checking or
+provider work fails; rejected user-window requests add no record.
+
+The existing general IP limit (200 requests / 15 minutes), search IP limit
+(50 / hour) and MongoDB monthly semantic quota remain unchanged. IP protection
+runs first, so users behind one IP still share its 50-search allowance. Moving
+between IPs no longer resets an account's rolling-hour budget. An IP rejection
+never reserves a user slot; a user rejection never reaches the monthly quota or
+Gemini. No IP trust/proxy configuration changes are included.
+
+One atomic Lua `EVAL` uses Redis `TIME`, removes scores at or before the exact
+window boundary, checks cardinality, and records accepted requests with unique
+UUID members. Scores use server microseconds, so equal timestamps do not merge
+requests. `ZADD NX` prevents a retransmitted member from changing its score or
+extending its lifetime. At most 50 members are stored under
+`devmind:rate-limit:user-search:v1:<accountId>`. Accepted new members set a one-hour
+TTL rounded up by one millisecond to cover microsecond score precision; rejected
+requests never refresh it. Inactive keys expire automatically.
+There are no per-request auxiliary keys or background cleanup/polling commands.
+
+A user rejection keeps the existing HTTP 429 JSON shape and sends `Retry-After`
+rounded upward from the oldest relevant accepted record's expiry. Its standard
+rate-limit headers describe the exhausted user policy. Successful requests retain
+the upstream IP-policy headers; these describe the IP budget rather than a
+combined allowance. IP rejections retain their existing headers and retry rules.
+Redis errors and invalid script replies fail closed through the existing API
+error handler, retaining the current 500 response contract. No local fallback
+or new Redis retry policy is introduced.
+
+### Upstash compatibility and command consumption
+
+The existing ioredis TCP/TLS client and `REDIS_URL` are reused. Upstash documents
+[atomic Lua EVAL, Redis TIME and ioredis support](https://upstash.com/docs/redis/commands/scripting/eval).
+The script declares its single key through `KEYS`; request values are arguments,
+so the script body stays constant. Direct EVAL uses one network round trip even
+after script-cache eviction; it avoids SCRIPT LOAD and NOSCRIPT retry round trips
+at the cost of resending the small script body. No Upstash-specific Lua extensions
+or additional libraries are required.
+
+One network call is not one metered command. Under Upstash's documented
+[billing rules](https://upstash.com/docs/redis/overall/billing), this script costs:
+
+| Outcome                                        | Internal commands                                    | Total including EVAL |
+| ---------------------------------------------- | ---------------------------------------------------- | -------------------- |
+| New admission                                  | TIME, ZREMRANGEBYSCORE, ZCARD, ZADD, PEXPIRE, ZRANGE | 7                    |
+| Rejection                                      | TIME, ZREMRANGEBYSCORE, ZCARD, ZRANGE                | 5                    |
+| Existing-member retransmission below the limit | TIME, ZREMRANGEBYSCORE, ZCARD, ZADD, ZRANGE          | 6                    |
+
+These counts are additional to the existing IP limits, temporary auth-state
+operations and any replicated-command charges. Do not infer remaining account
+quota or cost from the script's single round trip. No provider plan, billing
+setting, live command allowance or production key was inspected or modified.
+
+### Verification and rollout
+
+`SEARCH_WINDOW_TEST_REDIS_URL` enables focused regressions against disposable
+loopback Redis. CI supplies its existing Redis service and fails if the URL is
+missing. Tests use 50 concurrent Redis clients and HTTP workers to verify exact
+admission counts, independent accounts, server-clock scoring, equal timestamps,
+window-boundary pruning, inactive expiry, stable rejection TTL, response headers,
+IP-policy interaction and fail-closed behavior. Existing authenticated API tests
+continue verifying exact search and MongoDB monthly semantic boundaries.
+
+The new key namespace is additive and needs no data migration. Existing IP and
+monthly counters are neither reset nor copied. Its account windows start empty
+when code is deployed; prior accepted search history is not reconstructed. An
+old-code rollback stops consulting these additive keys, which expire naturally,
+while existing IP and monthly policies remain. This PR performs no deployment or
+production Redis writes.

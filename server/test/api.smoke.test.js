@@ -353,10 +353,12 @@ mock.module(moduleUrl("src/models/SearchLog.ts"), {
     },
   },
 });
+const userWindowEval = mock.fn(async () => [1, 49, 0]);
 mock.module(moduleUrl("src/config/redis.ts"), {
   exports: {
     default: {
       call: async () => null,
+      eval: userWindowEval,
       on: () => undefined,
       ping: async () => "PONG",
     },
@@ -391,6 +393,8 @@ mock.module(moduleUrl("src/services/embedding.service.ts"), {
 const { default: app } = await import("../src/app.ts");
 
 beforeEach(() => {
+  userWindowEval.mock.resetCalls();
+  userWindowEval.mock.mockImplementation(async () => [1, 49, 0]);
   accounts.length = 0;
   suggestionHits.clear();
   generateContent.mock.resetCalls();
@@ -1157,6 +1161,28 @@ for (const [plan, allowance] of [
     assert.equal(previousMonth.semanticSearchRequests, allowance);
   });
 }
+
+test("auth precedes the user window, which gates both search modes before monthly usage and Gemini", async () => {
+  await request(app)
+    .post("/api/notes/search")
+    .set("Origin", testOrigin)
+    .send({ query: "test" })
+    .expect(401);
+  assert.equal(userWindowEval.mock.callCount(), 0);
+  const auth = await register("window-owner@example.com");
+  userWindowEval.mock.mockImplementation(async () => [0, 0, 7]);
+  for (const mode of ["exact", "semantic"]) {
+    const response = await request(app)
+      .post("/api/notes/search")
+      .set(auth)
+      .send({ mode, query: "test", userId: "forged" })
+      .expect(429);
+    assert.equal(response.headers["retry-after"], "7");
+  }
+  assert.equal(userWindowEval.mock.callCount(), 2);
+  assert.equal(usageWrites.mock.callCount(), 0);
+  assert.equal(generateQueryEmbedding.mock.callCount(), 0);
+});
 
 test("returns search unavailable when plan lookup or quota storage fails", async (t) => {
   const auth = await register("quota-failure@example.com");

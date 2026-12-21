@@ -12,6 +12,7 @@ import { protect } from "../middleware/auth.middleware.ts";
 
 import { suggestNoteOrganization } from "../controllers/note-suggestions.controller.ts";
 import { suggestionLimiter } from "../middleware/rateLimiter.ts";
+import { userSearchLimiter } from "../middleware/user-search-limiter.ts";
 
 import { setNoteFavorite } from "../controllers/note-favorite.controller.ts";
 
@@ -24,7 +25,7 @@ router.use(protect);
 router.route("/").get(getNotes).post(createNote);
 
 // Semantic search
-router.post("/search", searchNotes);
+router.post("/search", userSearchLimiter, searchNotes);
 router.post("/import", bulkImportNotes);
 router.post("/suggestions", suggestionLimiter, suggestNoteOrganization);
 
