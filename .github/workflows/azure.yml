@@ -168,10 +168,8 @@ jobs:
             jq -r '.value[].message' "$RUNNER_TEMP/result.json"
             exit 1
           fi
-      - name: Verify public DevMind and Yume availability
-        run: |
-          node server/scripts/deployment-smoke.mjs https://devmind.quangdung.dev
-          node -e 'fetch("https://yume.quangdung.dev/api/ready",{signal:AbortSignal.timeout(15000)}).then(async r=>{if(!r.ok||(await r.json()).status!=="ready")process.exit(1);console.log("Yume remains ready")}).catch(()=>process.exit(1))'
+      - name: Verify public DevMind availability
+        run: node server/scripts/deployment-smoke.mjs https://devmind.quangdung.dev
       - name: Roll back DevMind if public verification fails
         if: failure() && steps.release.outcome == 'success'
         run: |

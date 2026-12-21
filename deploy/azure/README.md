@@ -37,8 +37,10 @@ frontend variables, images, PR descriptions or logs.
 
 The [deployment script](deploy.sh) checks available memory, serializes releases,
 verifies internal frontend/database readiness and compares Yume's container IDs
-and start times against its saved baseline. The workflow also checks public
-DevMind and Yume availability; a failed public check rolls back DevMind. Never
+and start times against its saved baseline. The workflow checks public DevMind
+availability and rolls back only when that release fails its own acceptance
+checks. Verify Yume separately during cross-application acceptance; a public
+Yume probe must not roll back an otherwise healthy DevMind release. Never
 restart Yume, recreate the connector, change its ingress rule or run a global
 Docker prune as part of a DevMind release.
 
